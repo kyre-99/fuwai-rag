@@ -20,6 +20,8 @@ class User(Base):
 
     sessions = relationship("ChatSession", back_populates="user", cascade="all, delete-orphan")
     refresh_tokens = relationship("RefreshToken", back_populates="user", cascade="all, delete-orphan")
+    uploaded_cases = relationship("ClinicalCase", back_populates="owner")
+    api_config = relationship("UserApiConfig", back_populates="user", uselist=False, cascade="all, delete-orphan")
 
 
 class RefreshToken(Base):

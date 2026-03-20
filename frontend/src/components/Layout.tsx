@@ -5,15 +5,33 @@ import {
   Plus,
   LogOut,
   Activity,
-  Settings
+  Settings,
+  Heart,
+  Brain,
+  Ribbon,
+  Baby,
+  AlertCircle
 } from 'lucide-react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { logout, getStoredUser } from '../services/auth';
+
+// 科室配置
+export const DEPARTMENTS = [
+  { id: 'cardiovascular', name: '心血管科', icon: Heart, color: 'text-red-500' },
+  { id: 'neurology', name: '神经内科', icon: Brain, color: 'text-purple-500' },
+  { id: 'oncology', name: '肿瘤科', icon: Ribbon, color: 'text-pink-500' },
+  { id: 'pediatrics', name: '儿科', icon: Baby, color: 'text-blue-500' },
+  { id: 'emergency', name: '急诊医学', icon: AlertCircle, color: 'text-orange-500' },
+] as const;
+
+export type DepartmentId = typeof DEPARTMENTS[number]['id'];
 
 export const Sidebar = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const user = getStoredUser();
+  const [searchParams] = useSearchParams();
+  const selectedDepartment = searchParams.get('department') || 'cardiovascular';
 
   const navItems = [
     { icon: MessageSquare, label: '当前会话', path: '/chat' },
@@ -23,6 +41,10 @@ export const Sidebar = () => {
   const handleLogout = async () => {
     await logout();
     navigate('/login');
+  };
+
+  const handleDepartmentClick = (deptId: string) => {
+    navigate(`/knowledge?department=${deptId}`);
   };
 
   return (
@@ -63,11 +85,23 @@ export const Sidebar = () => {
           <div className="pt-6 pb-2 px-4">
             <p className="text-[10px] font-bold text-outline uppercase tracking-wider mb-3">专科知识库</p>
             <div className="space-y-1">
-              {['心血管科', '神经内科', '肿瘤科', '儿科', '急诊医学'].map((cat) => (
-                <button key={cat} className="w-full flex items-center justify-between group py-2 text-sm text-on-surface-variant hover:text-primary transition-colors">
-                  <span>{cat}</span>
-                </button>
-              ))}
+              {DEPARTMENTS.map((dept) => {
+                const isSelected = selectedDepartment === dept.id;
+                return (
+                  <button
+                    key={dept.id}
+                    onClick={() => handleDepartmentClick(dept.id)}
+                    className={`w-full flex items-center gap-2 py-2 px-3 rounded-lg text-sm transition-all ${
+                      isSelected
+                        ? 'bg-primary/10 text-primary font-bold'
+                        : 'text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'
+                    }`}
+                  >
+                    <dept.icon size={16} className={isSelected ? 'text-primary' : dept.color} />
+                    <span>{dept.name}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

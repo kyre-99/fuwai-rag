@@ -6,9 +6,31 @@ import {
   History,
   CheckCircle2,
   Cpu,
+  Key,
+  FileText,
+  AlertCircle,
+  Check,
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { getStoredUser } from '../services/auth';
+
+interface ApiConfigStatus {
+  has_mineru_api: boolean;
+  has_llm_api: boolean;
+  llm_api_base: string | null;
+  llm_model: string | null;
+}
+
+interface ApiConfigResponse {
+  id: string | null;
+  user_id: string;
+  mineru_api_key: string | null;
+  llm_api_key: string | null;
+  llm_api_base: string;
+  llm_model: string;
+  mineru_api_key_masked: string | null;
+  llm_api_key_masked: string | null;
+}
 
 export const SettingsPage = () => {
   const [username, setUsername] = useState('');
@@ -19,9 +41,14 @@ export const SettingsPage = () => {
   const [saveMessage, setSaveMessage] = useState('');
   const [saveError, setSaveError] = useState('');
 
-  const [apiBaseUrl, setApiBaseUrl] = useState('https://api.zhizengzeng.com/v1');
-  const [apiModel, setApiModel] = useState('gpt-4o-mini');
-  const [apiTemperature, setApiTemperature] = useState('0.3');
+  // API Configuration
+  const [mineruApiKey, setMineruApiKey] = useState('');
+  const [llmApiKey, setLlmApiKey] = useState('');
+  const [llmApiBase, setLlmApiBase] = useState('https://api.openai.com/v1');
+  const [llmModel, setLlmModel] = useState('gpt-4o-mini');
+  const [apiStatus, setApiStatus] = useState<ApiConfigStatus | null>(null);
+  const [apiConfig, setApiConfig] = useState<ApiConfigResponse | null>(null);
+  const [isApiSaving, setIsApiSaving] = useState(false);
   const [apiSaveMessage, setApiSaveMessage] = useState('');
 
   useEffect(() => {
@@ -38,13 +65,18 @@ export const SettingsPage = () => {
         }
       });
 
-    // Load API config from localStorage
-    const savedApiBaseUrl = localStorage.getItem('api_base_url');
-    const savedApiModel = localStorage.getItem('api_model');
-    const savedApiTemperature = localStorage.getItem('api_temperature');
-    if (savedApiBaseUrl) setApiBaseUrl(savedApiBaseUrl);
-    if (savedApiModel) setApiModel(savedApiModel);
-    if (savedApiTemperature) setApiTemperature(savedApiTemperature);
+    // Load API config status and config
+    Promise.all([
+      apiRequest('/api-config/status'),
+      apiRequest('/api-config'),
+    ])
+      .then(([status, config]: [ApiConfigStatus, ApiConfigResponse]) => {
+        setApiStatus(status);
+        setApiConfig(config);
+        setLlmApiBase(config.llm_api_base || 'https://api.openai.com/v1');
+        setLlmModel(config.llm_model || 'gpt-4o-mini');
+      })
+      .catch(console.error);
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -75,13 +107,72 @@ export const SettingsPage = () => {
     }
   };
 
-  const handleApiSave = () => {
-    localStorage.setItem('api_base_url', apiBaseUrl);
-    localStorage.setItem('api_model', apiModel);
-    localStorage.setItem('api_temperature', apiTemperature);
-    setApiSaveMessage('API 配置已保存');
-    setTimeout(() => setApiSaveMessage(''), 3000);
+  const handleApiSave = async () => {
+    setIsApiSaving(true);
+    setApiSaveMessage('');
+    try {
+      const payload: any = {};
+      if (mineruApiKey) payload.mineru_api_key = mineruApiKey;
+      if (llmApiKey) payload.llm_api_key = llmApiKey;
+      payload.llm_api_base = llmApiBase;
+      payload.llm_model = llmModel;
+
+      await apiRequest('/api-config', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+
+      setApiSaveMessage('API 配置已保存');
+      setMineruApiKey('');
+      setLlmApiKey('');
+
+      // Refresh config
+      const [status, config] = await Promise.all([
+        apiRequest('/api-config/status'),
+        apiRequest('/api-config'),
+      ]);
+      setApiStatus(status);
+      setApiConfig(config);
+
+      setTimeout(() => setApiSaveMessage(''), 3000);
+    } catch (err: any) {
+      setApiSaveMessage('保存失败: ' + err.message);
+    } finally {
+      setIsApiSaving(false);
+    }
   };
+
+  const handleUseSystemDefault = async (field: 'mineru' | 'llm') => {
+    setIsApiSaving(true);
+    try {
+      const payload: any = {};
+      if (field === 'mineru') {
+        payload.mineru_api_key = ''; // Empty string means use system default
+      } else {
+        payload.llm_api_key = '';
+      }
+
+      await apiRequest('/api-config', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+
+      // Refresh config
+      const [status, config] = await Promise.all([
+        apiRequest('/api-config/status'),
+        apiRequest('/api-config'),
+      ]);
+      setApiStatus(status);
+      setApiConfig(config);
+    } catch (err: any) {
+      console.error(err);
+    } finally {
+      setIsApiSaving(false);
+    }
+  };
+
+  const isUsingSystemMineru = apiConfig?.mineru_api_key_masked?.includes('系统默认');
+  const isUsingSystemLlm = apiConfig?.llm_api_key_masked?.includes('系统默认');
 
   return (
     <div className="flex min-h-screen bg-surface">
@@ -170,74 +261,150 @@ export const SettingsPage = () => {
               </form>
             </section>
 
-            {/* AI Info */}
+            {/* API Keys Configuration */}
             <section className="bg-white rounded-xl p-8 border border-outline-variant/10 shadow-sm relative overflow-hidden">
-              <div className="absolute -right-20 -top-20 w-64 h-64 bg-secondary/5 rounded-full blur-3xl"></div>
-              <div className="flex items-center gap-3 mb-8 relative z-10">
-                <Cpu className="text-secondary" size={28} />
-                <h2 className="font-headline text-2xl font-bold">AI 模型配置</h2>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 relative z-10 mb-8">
-                {[
-                  { label: '模型', value: 'GPT-4o Mini' },
-                  { label: '知识库', value: '心血管急重症病例' },
-                  { label: '检索方式', value: 'BM25 RAG' }
-                ].map((stat, i) => (
-                  <div key={i} className="p-4 bg-surface-container-low rounded-xl">
-                    <p className="text-[10px] font-bold text-on-surface-variant uppercase mb-1">{stat.label}</p>
-                    <p className="font-bold">{stat.value}</p>
-                  </div>
-                ))}
+              <div className="absolute -right-20 -top-20 w-64 h-64 bg-primary/5 rounded-full blur-3xl"></div>
+              <div className="flex items-center gap-3 mb-6 relative z-10">
+                <Key className="text-primary" size={28} />
+                <h2 className="font-headline text-2xl font-bold">API 密钥配置</h2>
               </div>
 
-              <div className="border-t border-outline-variant/10 pt-6 relative z-10">
-                <h3 className="font-headline text-lg font-bold mb-4">API 配置</h3>
-                {apiSaveMessage && (
-                  <div className="mb-4 px-4 py-3 bg-secondary/10 text-secondary rounded-lg text-sm font-medium flex items-center gap-2">
-                    <CheckCircle2 size={16} />
-                    {apiSaveMessage}
+              {/* Status indicators */}
+              <div className="grid grid-cols-2 gap-4 mb-6 relative z-10">
+                <div className={`p-4 rounded-xl ${apiStatus?.has_mineru_api ? 'bg-secondary/10' : 'bg-error/10'}`}>
+                  <div className="flex items-center gap-2 mb-1">
+                    <FileText size={16} className={apiStatus?.has_mineru_api ? 'text-secondary' : 'text-error'} />
+                    <span className="text-sm font-medium">MinerU API</span>
                   </div>
-                )}
-                <div className="space-y-4 mb-6">
-                  <div className="space-y-2">
-                    <label className="block text-sm font-medium text-on-surface-variant">API 基础 URL</label>
-                    <input
-                      type="text"
-                      className="w-full bg-surface-container-high border-none rounded-lg p-3 text-on-surface focus:ring-2 focus:ring-primary outline-none transition-all"
-                      value={apiBaseUrl}
-                      onChange={(e) => setApiBaseUrl(e.target.value)}
-                    />
-                    <p className="text-xs text-on-surface-variant">保存在本地浏览器存储中</p>
+                  <p className={`text-xs ${apiStatus?.has_mineru_api ? 'text-secondary' : 'text-error'}`}>
+                    {apiStatus?.has_mineru_api ? (isUsingSystemMineru ? '使用系统默认' : '已配置') : '未配置'}
+                  </p>
+                </div>
+                <div className={`p-4 rounded-xl ${apiStatus?.has_llm_api ? 'bg-secondary/10' : 'bg-error/10'}`}>
+                  <div className="flex items-center gap-2 mb-1">
+                    <Cpu size={16} className={apiStatus?.has_llm_api ? 'text-secondary' : 'text-error'} />
+                    <span className="text-sm font-medium">LLM API</span>
                   </div>
+                  <p className={`text-xs ${apiStatus?.has_llm_api ? 'text-secondary' : 'text-error'}`}>
+                    {apiStatus?.has_llm_api ? `${isUsingSystemLlm ? '使用系统默认' : '已配置'} (${apiStatus?.llm_model})` : '未配置'}
+                  </p>
+                </div>
+              </div>
+
+              {apiSaveMessage && (
+                <div className={`mb-4 px-4 py-3 rounded-lg text-sm font-medium flex items-center gap-2 ${apiSaveMessage.includes('失败') ? 'bg-error/10 text-error' : 'bg-secondary/10 text-secondary'}`}>
+                  {apiSaveMessage.includes('失败') ? <AlertCircle size={16} /> : <CheckCircle2 size={16} />}
+                  {apiSaveMessage}
+                </div>
+              )}
+
+              <div className="space-y-6 relative z-10">
+                {/* MinerU API */}
+                <div className="border-b border-outline-variant/10 pb-6">
+                  <h3 className="font-headline text-lg font-bold mb-3 flex items-center gap-2">
+                    <FileText size={18} />
+                    MinerU PDF 解析 API
+                  </h3>
                   <div className="space-y-2">
-                    <label className="block text-sm font-medium text-on-surface-variant">模型名称</label>
-                    <input
-                      type="text"
-                      className="w-full bg-surface-container-high border-none rounded-lg p-3 text-on-surface focus:ring-2 focus:ring-primary outline-none transition-all"
-                      value={apiModel}
-                      onChange={(e) => setApiModel(e.target.value)}
-                    />
-                    <p className="text-xs text-on-surface-variant">例如: gpt-4o-mini</p>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="block text-sm font-medium text-on-surface-variant">温度参数 (Temperature)</label>
-                    <input
-                      type="number"
-                      className="w-full bg-surface-container-high border-none rounded-lg p-3 text-on-surface focus:ring-2 focus:ring-primary outline-none transition-all"
-                      value={apiTemperature}
-                      onChange={(e) => setApiTemperature(e.target.value)}
-                      step="0.1"
-                      min="0"
-                      max="1"
-                    />
-                    <p className="text-xs text-on-surface-variant">控制回复的创意程度（0=确定性，1=创意性）</p>
+                    <label className="block text-sm font-medium text-on-surface-variant">API Key</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        className="flex-1 bg-surface-container-high border-none rounded-lg p-3 text-on-surface focus:ring-2 focus:ring-primary outline-none transition-all"
+                        value={mineruApiKey}
+                        onChange={(e) => setMineruApiKey(e.target.value)}
+                        placeholder={apiConfig?.mineru_api_key_masked || '输入 MinerU API Key'}
+                      />
+                      {!isUsingSystemMineru && (
+                        <button
+                          onClick={() => handleUseSystemDefault('mineru')}
+                          className="px-4 py-2 bg-surface-container text-on-surface-variant rounded-lg text-sm hover:bg-surface-container-high transition-colors"
+                          title="恢复使用系统默认"
+                        >
+                          使用默认
+                        </button>
+                      )}
+                    </div>
+                    {isUsingSystemMineru && (
+                      <p className="text-xs text-secondary flex items-center gap-1">
+                        <Check size={12} />
+                        当前使用系统默认配置，输入新密钥可覆盖
+                      </p>
+                    )}
+                    <p className="text-xs text-on-surface-variant">
+                      用于解析上传的 PDF 文件，
+                      <a href="https://mineru.net/apiManage/docs" target="_blank" rel="noopener noreferrer" className="text-primary ml-1 hover:underline">官方文档</a>
+                    </p>
                   </div>
                 </div>
+
+                {/* LLM API */}
+                <div>
+                  <h3 className="font-headline text-lg font-bold mb-3 flex items-center gap-2">
+                    <Cpu size={18} />
+                    大语言模型 API（OpenAI 兼容）
+                  </h3>
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <label className="block text-sm font-medium text-on-surface-variant">API Key</label>
+                      <div className="flex gap-2">
+                        <input
+                          type="password"
+                          className="flex-1 bg-surface-container-high border-none rounded-lg p-3 text-on-surface focus:ring-2 focus:ring-primary outline-none transition-all"
+                          value={llmApiKey}
+                          onChange={(e) => setLlmApiKey(e.target.value)}
+                          placeholder={apiConfig?.llm_api_key_masked || '输入 LLM API Key'}
+                        />
+                        {!isUsingSystemLlm && (
+                          <button
+                            onClick={() => handleUseSystemDefault('llm')}
+                            className="px-4 py-2 bg-surface-container text-on-surface-variant rounded-lg text-sm hover:bg-surface-container-high transition-colors"
+                            title="恢复使用系统默认"
+                          >
+                            使用默认
+                          </button>
+                        )}
+                      </div>
+                      {isUsingSystemLlm && (
+                        <p className="text-xs text-secondary flex items-center gap-1">
+                          <Check size={12} />
+                          当前使用系统默认配置，输入新密钥可覆盖
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      <label className="block text-sm font-medium text-on-surface-variant">API Base URL</label>
+                      <input
+                        type="text"
+                        className="w-full bg-surface-container-high border-none rounded-lg p-3 text-on-surface focus:ring-2 focus:ring-primary outline-none transition-all"
+                        value={llmApiBase}
+                        onChange={(e) => setLlmApiBase(e.target.value)}
+                        placeholder="https://api.openai.com/v1"
+                      />
+                      <p className="text-xs text-on-surface-variant">OpenAI 兼容的 API 地址</p>
+                    </div>
+                    <div className="space-y-2">
+                      <label className="block text-sm font-medium text-on-surface-variant">模型名称</label>
+                      <input
+                        type="text"
+                        className="w-full bg-surface-container-high border-none rounded-lg p-3 text-on-surface focus:ring-2 focus:ring-primary outline-none transition-all"
+                        value={llmModel}
+                        onChange={(e) => setLlmModel(e.target.value)}
+                        placeholder="gpt-4o-mini"
+                      />
+                      <p className="text-xs text-on-surface-variant">建议使用 gpt-4o-mini 或其他高性价比模型</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-8 flex justify-end relative z-10">
                 <button
                   onClick={handleApiSave}
-                  className="px-6 py-2 bg-secondary text-white font-bold rounded-lg shadow-sm hover:opacity-90 transition-opacity"
+                  disabled={isApiSaving}
+                  className="px-6 py-2.5 bg-primary text-white font-bold rounded-lg shadow-sm hover:opacity-90 transition-opacity disabled:opacity-60"
                 >
-                  保存 API 配置
+                  {isApiSaving ? '保存中...' : '保存 API 配置'}
                 </button>
               </div>
             </section>
@@ -261,6 +428,10 @@ export const SettingsPage = () => {
                   <li className="flex items-center gap-2 text-xs">
                     <div className="w-1.5 h-1.5 rounded-full bg-secondary"></div>
                     <span>FastAPI + PostgreSQL 后端</span>
+                  </li>
+                  <li className="flex items-center gap-2 text-xs">
+                    <div className="w-1.5 h-1.5 rounded-full bg-secondary"></div>
+                    <span>MinerU PDF 解析 + LLM 字段提取</span>
                   </li>
                   <li className="flex items-center gap-2 text-xs">
                     <div className="w-1.5 h-1.5 rounded-full bg-secondary"></div>

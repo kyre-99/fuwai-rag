@@ -1,44 +1,107 @@
+"""Schemas for clinical cases and user API configuration."""
 from pydantic import BaseModel, UUID4
 from typing import Optional, List
+from datetime import datetime
+from enum import Enum
 
 
-class CaseSectionOut(BaseModel):
+class SourceType(str, Enum):
+    SYSTEM = "system"
+    USER = "user"
+
+
+class ProcessingStatus(str, Enum):
+    PENDING = "pending"
+    PARSING = "parsing"
+    EXTRACTING = "extracting"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+# === User API Config Schemas ===
+
+class UserApiConfigBase(BaseModel):
+    mineru_api_key: Optional[str] = None
+    llm_api_key: Optional[str] = None
+    llm_api_base: Optional[str] = "https://api.openai.com/v1"
+    llm_model: Optional[str] = "gpt-4o-mini"
+
+
+class UserApiConfigUpdate(UserApiConfigBase):
+    pass
+
+
+class UserApiConfigOut(UserApiConfigBase):
     id: UUID4
-    sub_case_number: int
-    section_type: str
-    content: Optional[str] = None
-    content_length: int
+    user_id: UUID4
+    created_at: datetime
+    updated_at: datetime
+
+    # Masked API keys for display
+    mineru_api_key_masked: Optional[str] = None
+    llm_api_key_masked: Optional[str] = None
 
     class Config:
         from_attributes = True
 
 
+class ApiConfigStatus(BaseModel):
+    """Status of user's API configuration."""
+    has_mineru_api: bool
+    has_llm_api: bool
+    llm_api_base: Optional[str] = None
+    llm_model: Optional[str] = None
+
+
+# === Clinical Case Schemas ===
+
 class ClinicalCaseOut(BaseModel):
     id: UUID4
-    case_number: int
-    case_title: str
-    source_file: str
-    sub_cases_count: int
+    title: str
+    case_number: Optional[int] = None
+    department: str
+    source_type: SourceType
+    user_id: Optional[UUID4] = None
+    source_file: Optional[str] = None
+    processing_status: ProcessingStatus
+    processing_error: Optional[str] = None
+
+    # Patient info
+    patient_age: Optional[int] = None
+    patient_gender: Optional[str] = None
+
+    # Medical fields
+    diseases: Optional[List[str]] = None
+    key_treatments: Optional[List[str]] = None
+    summary: Optional[str] = None
+
+    created_at: datetime
 
     class Config:
         from_attributes = True
 
 
 class ClinicalCaseDetailOut(ClinicalCaseOut):
-    full_content: Optional[str] = None
-    sections: List[CaseSectionOut] = []
+    # Patient details
+    patient_height: Optional[float] = None
+    patient_weight: Optional[float] = None
+    patient_bmi: Optional[float] = None
 
-    class Config:
-        from_attributes = True
+    # Medical details
+    chief_complaint: Optional[str] = None
+    present_illness: Optional[str] = None
+    past_history: Optional[str] = None
+    diagnostic_basis: Optional[str] = None
+    key_findings: Optional[str] = None
+    complications: Optional[List[str]] = None
+    admission_diagnosis: Optional[List[str]] = None
+    discharge_diagnosis: Optional[List[str]] = None
 
+    # Original content
+    raw_markdown: Optional[str] = None
+    images: Optional[List[str]] = None
 
-class SectionDetailOut(BaseModel):
-    id: UUID4
-    case_id: UUID4
-    section_type: str
-    content: Optional[str] = None
-    case_title: str
-    case_number: int
+    updated_at: datetime
 
     class Config:
         from_attributes = True
@@ -49,3 +112,34 @@ class CasesListResponse(BaseModel):
     total: int
     page: int
     limit: int
+
+
+class SectionDetailOut(BaseModel):
+    id: UUID4
+    case_id: UUID4
+    section_type: str
+    content: Optional[str] = None
+    case_title: str
+    case_number: Optional[int] = None
+
+    class Config:
+        from_attributes = True
+
+
+# === Upload Schemas ===
+
+class UploadResponse(BaseModel):
+    """Response after initiating PDF upload."""
+    message: str
+    task_id: Optional[str] = None
+    estimated_cases: Optional[int] = None
+
+
+class ProcessingProgress(BaseModel):
+    """Progress of case processing."""
+    task_id: str
+    status: ProcessingStatus
+    message: str
+    total_cases: Optional[int] = None
+    processed_cases: Optional[int] = None
+    error: Optional[str] = None

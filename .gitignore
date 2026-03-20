@@ -60,3 +60,14 @@ htmlcov/
 
 # Alembic
 backend/alembic/versions/__pycache__/
+
+# Static files (uploaded images)
+backend/static/
+
+# Uploaded data
+data/uploads/
+
+# Temporary files
+*.md
+!README.md
+!CLAUDE.md

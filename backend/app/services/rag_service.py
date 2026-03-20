@@ -149,12 +149,12 @@ def _build_messages(
         case = db.query(ClinicalCase).filter(ClinicalCase.id == section.case_id).first()
         if case and section.content:
             context_parts.append(
-                f"[{i}] 病例{case.case_number}: {case.case_title} | {section.section_type}\n"
+                f"[{i}] 病例{case.case_number}: {case.title} | {section.section_type}\n"
                 f"{section.content[:800]}"
             )
             section_map.append({
                 "index": i,
-                "case_title": case.case_title,
+                "case_title": case.title,
                 "case_number": case.case_number,
                 "section_type": section.section_type,
                 "section_id": str(section.id),
