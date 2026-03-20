@@ -1,0 +1,135 @@
+import React from 'react';
+import {
+  MessageSquare,
+  History,
+  Plus,
+  LogOut,
+  Activity,
+  Settings
+} from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { logout, getStoredUser } from '../services/auth';
+
+export const Sidebar = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const user = getStoredUser();
+
+  const navItems = [
+    { icon: MessageSquare, label: '当前会话', path: '/chat' },
+    { icon: History, label: '对话历史', path: '/history' },
+  ];
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login');
+  };
+
+  return (
+    <aside className="hidden lg:flex flex-col h-screen w-72 fixed left-0 top-0 bg-surface-container-low border-r border-outline-variant/20 pt-4 pb-8 z-40">
+      <div className="px-6 mb-8 flex items-center gap-3">
+        <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center text-on-primary">
+          <Activity size={24} />
+        </div>
+        <div>
+          <h2 className="font-headline text-lg font-bold text-primary">临床对话助手</h2>
+          <p className="text-[10px] uppercase tracking-widest text-on-surface-variant font-medium">精准 AI 临床对话</p>
+        </div>
+      </div>
+
+      {user && (
+        <div className="px-6 mb-4">
+          <p className="text-xs text-on-surface-variant">欢迎，<span className="font-bold text-on-surface">{user.username}</span></p>
+        </div>
+      )}
+
+      <nav className="flex-1 px-4 space-y-1">
+        {navItems.map((item) => (
+          <Link
+            key={item.path}
+            to={item.path}
+            className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-all duration-200 font-medium text-sm ${
+              location.pathname === item.path
+                ? 'bg-white text-primary shadow-sm font-bold'
+                : 'text-on-surface-variant hover:bg-surface-container-high'
+            }`}
+          >
+            <item.icon size={18} />
+            <span>{item.label}</span>
+          </Link>
+        ))}
+
+        {location.pathname === '/knowledge' && (
+          <div className="pt-6 pb-2 px-4">
+            <p className="text-[10px] font-bold text-outline uppercase tracking-wider mb-3">专科知识库</p>
+            <div className="space-y-1">
+              {['心血管科', '神经内科', '肿瘤科', '儿科', '急诊医学'].map((cat) => (
+                <button key={cat} className="w-full flex items-center justify-between group py-2 text-sm text-on-surface-variant hover:text-primary transition-colors">
+                  <span>{cat}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </nav>
+
+      <div className="px-4 mt-auto space-y-1">
+        <button
+          onClick={() => navigate('/chat', { state: { newChat: Date.now() } })}
+          className="w-full bg-primary text-on-primary py-3 px-4 rounded-lg font-bold flex items-center justify-center gap-2 mb-6 hover:opacity-90 transition-opacity"
+        >
+          <Plus size={18} />
+          <span>开启新会话</span>
+        </button>
+
+        <button
+          onClick={handleLogout}
+          className="w-full flex items-center gap-3 text-on-surface-variant px-4 py-3 hover:bg-surface-container-high rounded-lg transition-all text-sm font-medium"
+        >
+          <LogOut size={18} />
+          <span>退出登录</span>
+        </button>
+      </div>
+    </aside>
+  );
+};
+
+export const TopNav = () => {
+  const location = useLocation();
+  const user = getStoredUser();
+
+  return (
+    <header className="w-full sticky top-0 z-50 bg-surface/80 backdrop-blur-md flex justify-between items-center px-8 h-16 border-b border-outline-variant/10">
+      <div className="flex items-center gap-12">
+        <Link to="/" className="text-xl font-bold text-primary font-headline tracking-tight">临床智绘 AI</Link>
+        <nav className="hidden md:flex gap-8 items-center">
+          <Link
+            to="/chat"
+            className={`font-headline font-semibold tracking-tight text-sm transition-colors ${
+              location.pathname === '/chat' ? 'text-primary border-b-2 border-primary pb-1' : 'text-on-surface-variant hover:text-secondary'
+            }`}
+          >
+            对话
+          </Link>
+          <Link
+            to="/knowledge"
+            className={`font-headline font-semibold tracking-tight text-sm transition-colors ${
+              location.pathname === '/knowledge' ? 'text-primary border-b-2 border-primary pb-1' : 'text-on-surface-variant hover:text-secondary'
+            }`}
+          >
+            知识库
+          </Link>
+        </nav>
+      </div>
+
+      <div className="flex items-center gap-4">
+        <Link to="/settings" className={`p-2 transition-all rounded-full hover:bg-surface-container ${location.pathname === '/settings' ? 'text-primary bg-primary-container/10' : 'text-on-surface-variant'}`}>
+          <Settings size={20} />
+        </Link>
+        <div className="w-8 h-8 rounded-full bg-primary flex items-center justify-center text-white text-xs font-bold">
+          {user?.username?.charAt(0).toUpperCase() || 'U'}
+        </div>
+      </div>
+    </header>
+  );
+};
