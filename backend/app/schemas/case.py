@@ -25,6 +25,7 @@ class UserApiConfigBase(BaseModel):
     llm_api_key: Optional[str] = None
     llm_api_base: Optional[str] = "https://api.openai.com/v1"
     llm_model: Optional[str] = "gpt-4o-mini"
+    embedding_model: Optional[str] = "text-embedding-3-small"
 
 
 class UserApiConfigUpdate(UserApiConfigBase):
@@ -51,6 +52,7 @@ class ApiConfigStatus(BaseModel):
     has_llm_api: bool
     llm_api_base: Optional[str] = None
     llm_model: Optional[str] = None
+    embedding_model: Optional[str] = None
 
 
 # === Clinical Case Schemas ===
@@ -74,6 +76,7 @@ class ClinicalCaseOut(BaseModel):
     diseases: Optional[List[str]] = None
     key_treatments: Optional[List[str]] = None
     summary: Optional[str] = None
+    learning_points: Optional[str] = None  # 学习要点
 
     created_at: datetime
 

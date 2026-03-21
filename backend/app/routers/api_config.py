@@ -25,6 +25,7 @@ def get_effective_config(user_config: UserApiConfig | None) -> dict:
         "llm_api_key": user_config.llm_api_key if user_config and user_config.llm_api_key else settings.OPENAI_API_KEY,
         "llm_api_base": user_config.llm_api_base if user_config and user_config.llm_api_base else settings.OPENAI_BASE_URL,
         "llm_model": user_config.llm_model if user_config and user_config.llm_model else settings.OPENAI_MODEL,
+        "embedding_model": user_config.embedding_model if user_config and user_config.embedding_model else settings.EMBEDDING_MODEL,
     }
 
 
@@ -42,6 +43,7 @@ def get_api_status(
         has_llm_api=bool(effective["llm_api_key"]),
         llm_api_base=effective["llm_api_base"],
         llm_model=effective["llm_model"],
+        embedding_model=effective["embedding_model"],
     )
 
 
@@ -64,6 +66,7 @@ def get_api_config(
         llm_api_key=user_config.llm_api_key if user_config else None,
         llm_api_base=user_config.llm_api_base if user_config and user_config.llm_api_base else settings.OPENAI_BASE_URL,
         llm_model=user_config.llm_model if user_config and user_config.llm_model else settings.OPENAI_MODEL,
+        embedding_model=user_config.embedding_model if user_config and user_config.embedding_model else settings.EMBEDDING_MODEL,
         created_at=user_config.created_at if user_config else None,
         updated_at=user_config.updated_at if user_config else None,
         # Masked display
@@ -95,6 +98,8 @@ def update_api_config(
         user_config.llm_api_base = data.llm_api_base if data.llm_api_base.strip() else None
     if data.llm_model is not None:
         user_config.llm_model = data.llm_model if data.llm_model.strip() else None
+    if data.embedding_model is not None:
+        user_config.embedding_model = data.embedding_model if data.embedding_model.strip() else None
 
     db.commit()
     db.refresh(user_config)
@@ -110,6 +115,7 @@ def update_api_config(
         llm_api_key=user_config.llm_api_key,
         llm_api_base=user_config.llm_api_base or settings.OPENAI_BASE_URL,
         llm_model=user_config.llm_model or settings.OPENAI_MODEL,
+        embedding_model=user_config.embedding_model or settings.EMBEDDING_MODEL,
         created_at=user_config.created_at,
         updated_at=user_config.updated_at,
         mineru_api_key_masked="****（使用系统默认）" if using_system_mineru else mask_api_key(user_config.mineru_api_key),

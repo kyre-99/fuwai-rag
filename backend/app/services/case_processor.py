@@ -1,7 +1,8 @@
 """Service for processing uploaded PDFs and extracting case information."""
 import re
 import json
-import httpx
+import requests  # For sync HTTP calls (LLM extraction)
+import httpx     # For async HTTP calls (MinerU service)
 import asyncio
 from typing import List, Optional, Tuple
 from sqlalchemy.orm import Session
@@ -197,14 +198,16 @@ class CaseProcessor:
 class LLMExtractor:
     """Extract structured fields using LLM."""
 
-    EXTRACT_PROMPT = """你是一个医学病例信息提取专家。请从以下病例内容中提取关键信息。
+    EXTRACT_PROMPT = """你是一个医学病例信息提取专家。请从以下病例内容中提取关键信息用于临床教学。
 
 请以 JSON 格式返回以下字段（如果无法提取则返回 null）：
 {{
-    "diseases": ["疾病1", "疾病2"],
-    "key_treatments": ["治疗1", "治疗2"],
+    "chief_complaint": "主诉（一句话概括主要症状和持续时间）",
+    "diseases": ["诊断1", "诊断2"],
+    "key_treatments": ["关键治疗措施1", "关键治疗措施2"],
+    "key_findings": "关键临床发现（重要的检查结果、诊断依据，100字以内）",
+    "learning_points": "学习要点（这个病例的核心教学价值，100字以内）",
     "diagnostic_basis": "诊断依据的简述",
-    "key_findings": "关键发现",
     "complications": ["并发症1"],
     "summary": "病例摘要（100字以内）"
 }}
@@ -217,13 +220,13 @@ class LLMExtractor:
 请直接返回 JSON，不要添加任何其他内容。"""
 
     @staticmethod
-    async def extract_fields(
+    def extract_fields_sync(
         content: str,
         api_key: str,
         api_base: str = "https://api.openai.com/v1",
         model: str = "gpt-4o-mini"
     ) -> dict:
-        """Call LLM to extract structured fields from case content."""
+        """Synchronous version: Call LLM to extract structured fields from case content."""
         # Truncate content if too long
         max_chars = 8000
         if len(content) > max_chars:
@@ -231,8 +234,8 @@ class LLMExtractor:
 
         prompt = LLMExtractor.EXTRACT_PROMPT.format(content=content)
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.post(
+        try:
+            response = requests.post(
                 f"{api_base}/chat/completions",
                 headers={
                     "Authorization": f"Bearer {api_key}",
@@ -246,44 +249,71 @@ class LLMExtractor:
                     ],
                     "temperature": 0.3,
                     "max_tokens": 1000
-                }
+                },
+                timeout=60,
+                verify=False
             )
 
             if response.status_code != 200:
-                raise Exception(f"LLM API error: {response.status_code} - {response.text}")
+                raise Exception(f"LLM API error: {response.status_code} - {response.text[:200]}")
 
             result = response.json()
-            content = result["choices"][0]["message"]["content"]
+            resp_content = result["choices"][0]["message"]["content"]
 
             # Parse JSON response
-            if "```json" in content:
-                content = content.split("```json")[1].split("```")[0]
-            elif "```" in content:
-                content = content.split("```")[1].split("```")[0]
+            if "```json" in resp_content:
+                resp_content = resp_content.split("```json")[1].split("```")[0]
+            elif "```" in resp_content:
+                resp_content = resp_content.split("```")[1].split("```")[0]
 
             # 清理可能导致解析失败的问题
-            content = content.strip()
+            resp_content = resp_content.strip()
 
             # 尝试找到JSON对象
-            import re
-            json_match = re.search(r'\{[\s\S]*\}', content)
+            json_match = re.search(r'\{[\s\S]*\}', resp_content)
             if json_match:
-                content = json_match.group(0)
+                resp_content = json_match.group(0)
 
             try:
-                return json.loads(content)
+                return json.loads(resp_content)
             except json.JSONDecodeError as e:
                 print(f"[LLM] JSON parse error: {e}")
-                print(f"[LLM] Content preview: {content[:200]}")
+                print(f"[LLM] Content preview: {resp_content[:200]}")
                 # 返回默认结构
                 return {
+                    "chief_complaint": None,
                     "diseases": [],
                     "key_treatments": [],
                     "diagnostic_basis": None,
                     "key_findings": None,
+                    "learning_points": None,
                     "complications": [],
                     "summary": "LLM提取失败，请手动查看原始内容"
                 }
+        except Exception as e:
+            print(f"[LLM] Error: {e}")
+            import traceback
+            traceback.print_exc()
+            return {
+                "chief_complaint": None,
+                "diseases": [],
+                "key_treatments": [],
+                "diagnostic_basis": None,
+                "key_findings": None,
+                "learning_points": None,
+                "complications": [],
+                "summary": f"LLM提取失败: {str(e)}"
+            }
+
+    @staticmethod
+    async def extract_fields(
+        content: str,
+        api_key: str,
+        api_base: str = "https://api.openai.com/v1",
+        model: str = "gpt-4o-mini"
+    ) -> dict:
+        """Call LLM to extract structured fields from case content. Uses sync implementation."""
+        return LLMExtractor.extract_fields_sync(content, api_key, api_base, model)
 
 
 class MinerUService:

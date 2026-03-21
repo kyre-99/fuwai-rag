@@ -7,6 +7,7 @@ class ChatMessageRequest(BaseModel):
     session_id: Optional[UUID4] = None
     message: str
     history: Optional[List[dict]] = []
+    case_ids: Optional[List[str]] = []  # 指定作为上下文的病例ID列表
 
 
 class SourceOut(BaseModel):

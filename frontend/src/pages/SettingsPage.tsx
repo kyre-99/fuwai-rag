@@ -10,6 +10,7 @@ import {
   FileText,
   AlertCircle,
   Check,
+  Layers,
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { getStoredUser } from '../services/auth';
@@ -19,6 +20,7 @@ interface ApiConfigStatus {
   has_llm_api: boolean;
   llm_api_base: string | null;
   llm_model: string | null;
+  embedding_model: string | null;
 }
 
 interface ApiConfigResponse {
@@ -28,6 +30,7 @@ interface ApiConfigResponse {
   llm_api_key: string | null;
   llm_api_base: string;
   llm_model: string;
+  embedding_model: string;
   mineru_api_key_masked: string | null;
   llm_api_key_masked: string | null;
 }
@@ -46,6 +49,7 @@ export const SettingsPage = () => {
   const [llmApiKey, setLlmApiKey] = useState('');
   const [llmApiBase, setLlmApiBase] = useState('https://api.openai.com/v1');
   const [llmModel, setLlmModel] = useState('gpt-4o-mini');
+  const [embeddingModel, setEmbeddingModel] = useState('text-embedding-3-small');
   const [apiStatus, setApiStatus] = useState<ApiConfigStatus | null>(null);
   const [apiConfig, setApiConfig] = useState<ApiConfigResponse | null>(null);
   const [isApiSaving, setIsApiSaving] = useState(false);
@@ -75,6 +79,7 @@ export const SettingsPage = () => {
         setApiConfig(config);
         setLlmApiBase(config.llm_api_base || 'https://api.openai.com/v1');
         setLlmModel(config.llm_model || 'gpt-4o-mini');
+        setEmbeddingModel(config.embedding_model || 'text-embedding-3-small');
       })
       .catch(console.error);
   }, []);
@@ -116,6 +121,7 @@ export const SettingsPage = () => {
       if (llmApiKey) payload.llm_api_key = llmApiKey;
       payload.llm_api_base = llmApiBase;
       payload.llm_model = llmModel;
+      payload.embedding_model = embeddingModel;
 
       await apiRequest('/api-config', {
         method: 'PUT',
@@ -270,7 +276,7 @@ export const SettingsPage = () => {
               </div>
 
               {/* Status indicators */}
-              <div className="grid grid-cols-2 gap-4 mb-6 relative z-10">
+              <div className="grid grid-cols-3 gap-4 mb-6 relative z-10">
                 <div className={`p-4 rounded-xl ${apiStatus?.has_mineru_api ? 'bg-secondary/10' : 'bg-error/10'}`}>
                   <div className="flex items-center gap-2 mb-1">
                     <FileText size={16} className={apiStatus?.has_mineru_api ? 'text-secondary' : 'text-error'} />
@@ -287,6 +293,15 @@ export const SettingsPage = () => {
                   </div>
                   <p className={`text-xs ${apiStatus?.has_llm_api ? 'text-secondary' : 'text-error'}`}>
                     {apiStatus?.has_llm_api ? `${isUsingSystemLlm ? '使用系统默认' : '已配置'} (${apiStatus?.llm_model})` : '未配置'}
+                  </p>
+                </div>
+                <div className={`p-4 rounded-xl ${apiStatus?.has_llm_api ? 'bg-secondary/10' : 'bg-error/10'}`}>
+                  <div className="flex items-center gap-2 mb-1">
+                    <Layers size={16} className={apiStatus?.has_llm_api ? 'text-secondary' : 'text-error'} />
+                    <span className="text-sm font-medium">Embedding</span>
+                  </div>
+                  <p className={`text-xs ${apiStatus?.has_llm_api ? 'text-secondary' : 'text-error'}`}>
+                    {apiStatus?.has_llm_api ? `${apiStatus?.embedding_model}` : '未配置'}
                   </p>
                 </div>
               </div>
@@ -394,6 +409,17 @@ export const SettingsPage = () => {
                       />
                       <p className="text-xs text-on-surface-variant">建议使用 gpt-4o-mini 或其他高性价比模型</p>
                     </div>
+                    <div className="space-y-2">
+                      <label className="block text-sm font-medium text-on-surface-variant">Embedding 模型</label>
+                      <input
+                        type="text"
+                        className="w-full bg-surface-container-high border-none rounded-lg p-3 text-on-surface focus:ring-2 focus:ring-primary outline-none transition-all"
+                        value={embeddingModel}
+                        onChange={(e) => setEmbeddingModel(e.target.value)}
+                        placeholder="text-embedding-3-small"
+                      />
+                      <p className="text-xs text-on-surface-variant">用于病例向量检索，使用与上方相同的 API Key</p>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -435,7 +461,7 @@ export const SettingsPage = () => {
                   </li>
                   <li className="flex items-center gap-2 text-xs">
                     <div className="w-1.5 h-1.5 rounded-full bg-secondary"></div>
-                    <span>BM25 检索增强生成（RAG）</span>
+                    <span>向量检索 + BM25 混合 RAG</span>
                   </li>
                 </ul>
               </div>

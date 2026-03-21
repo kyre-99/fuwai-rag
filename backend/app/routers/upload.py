@@ -12,6 +12,7 @@ from ..models.case import ClinicalCase, SourceType, ProcessingStatus
 from ..models.user_config import UserApiConfig
 from ..schemas.case import UploadResponse, ProcessingProgress, ClinicalCaseOut
 from ..services.case_processor import CaseProcessor, LLMExtractor, MinerUService
+from ..services.embedding_service import EmbeddingService
 
 router = APIRouter()
 
@@ -23,10 +24,11 @@ def get_effective_api_config(user_config: UserApiConfig | None) -> dict:
         "llm_api_key": user_config.llm_api_key if user_config and user_config.llm_api_key else settings.OPENAI_API_KEY,
         "llm_api_base": user_config.llm_api_base if user_config and user_config.llm_api_base else settings.OPENAI_BASE_URL,
         "llm_model": user_config.llm_model if user_config and user_config.llm_model else settings.OPENAI_MODEL,
+        "embedding_model": user_config.embedding_model if user_config and user_config.embedding_model else settings.EMBEDDING_MODEL,
     }
 
 
-async def process_pdf_task(
+def process_pdf_task(
     file_content: bytes,
     filename: str,
     user_id: str,
@@ -35,8 +37,44 @@ async def process_pdf_task(
     llm_api_key: str,
     llm_api_base: str,
     llm_model: str,
+    embedding_model: str,
 ):
-    """Background task to process uploaded PDF."""
+    """Background task to process uploaded PDF (sync wrapper for async operations)."""
+    import asyncio
+    from ..database import SessionLocal
+
+    # Create new event loop for background task
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    try:
+        loop.run_until_complete(_process_pdf_async(
+            file_content,
+            filename,
+            user_id,
+            department,
+            mineru_api_key,
+            llm_api_key,
+            llm_api_base,
+            llm_model,
+            embedding_model,
+        ))
+    finally:
+        loop.close()
+
+
+async def _process_pdf_async(
+    file_content: bytes,
+    filename: str,
+    user_id: str,
+    department: str,
+    mineru_api_key: str,
+    llm_api_key: str,
+    llm_api_base: str,
+    llm_model: str,
+    embedding_model: str,
+):
+    """Async implementation of PDF processing."""
     from ..database import SessionLocal
 
     print(f"[Upload] Starting PDF processing for {filename}, size: {len(file_content) / 1024 / 1024:.2f}MB")
@@ -133,10 +171,26 @@ async def process_pdf_task(
                 case.key_treatments = extracted.get("key_treatments")
                 case.diagnostic_basis = extracted.get("diagnostic_basis")
                 case.key_findings = extracted.get("key_findings")
+                case.learning_points = extracted.get("learning_points")
                 case.complications = extracted.get("complications")
                 case.summary = extracted.get("summary")
                 case.processing_status = ProcessingStatus.COMPLETED
                 case.processed_at = datetime.utcnow()
+
+                # Step 5: Generate embedding
+                if case.diseases:  # Only if we have extracted fields
+                    try:
+                        embedding = await EmbeddingService.generate_case_embedding(
+                            case, llm_api_key, llm_api_base, embedding_model
+                        )
+                        if embedding:
+                            case.embedding = embedding
+                            case.embedding_model = embedding_model
+                            case.embedding_generated_at = datetime.utcnow()
+                            print(f"[Upload] Case {i+1} embedding generated")
+                    except Exception as e:
+                        print(f"[Upload] Embedding error for case {i+1}: {e}")
+
                 print(f"[Upload] Case {i+1} completed")
 
             except Exception as e:
@@ -223,6 +277,7 @@ async def upload_pdf(
         effective_config["llm_api_key"],
         effective_config["llm_api_base"],
         effective_config["llm_model"],
+        effective_config["embedding_model"],
     )
 
     return UploadResponse(

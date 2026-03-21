@@ -10,19 +10,31 @@ import {
   Cpu,
   X,
   Check,
+  Search,
+  FileText,
+  Loader2,
+  Stethoscope,
+  Pill,
+  ClipboardList,
+  Lightbulb,
+  ChevronDown,
+  Network,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { apiRequest } from '../services/api';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
 import * as d3 from 'd3';
 
 interface Source {
   case_title: string;
-  section_type: string;
+  section_type?: string;
   case_number: number;
   section_id: string;
+  case_id: string;
 }
 
 interface Message {
@@ -56,13 +68,24 @@ interface SectionDetail {
   case_number: number;
 }
 
+interface CaseForAttachment {
+  id: string;
+  title: string;
+  case_number: number | null;
+  diseases?: string[];
+}
+
 export const ChatPage = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const sessionId = searchParams.get('id');
 
+  // 检测是否是"开启新会话"操作 - 必须有明确的 newChat 时间戳
+  const isNewChatRequest = !!(location.state as { newChat?: number })?.newChat;
+
   const [messages, setMessages] = useState<Message[]>([]);
-  const [currentSessionId, setCurrentSessionId] = useState<string | null>(sessionId);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isGraphModalOpen, setIsGraphModalOpen] = useState(false);
@@ -75,12 +98,47 @@ export const ChatPage = () => {
   const [selectedSection, setSelectedSection] = useState<SectionDetail | null>(null);
   const [isSectionLoading, setIsSectionLoading] = useState(false);
   const [hoveredCitation, setHoveredCitation] = useState<Record<number, number | null>>({});
+  const [loadingStep, setLoadingStep] = useState<string>('');
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  // 病例选择器相关状态
+  const [isCaseSelectorOpen, setIsCaseSelectorOpen] = useState(false);
+  const [availableCases, setAvailableCases] = useState<CaseForAttachment[]>([]);
+  const [selectedCases, setSelectedCases] = useState<CaseForAttachment[]>([]);
+  const [caseSearchQuery, setCaseSearchQuery] = useState('');
+  const [isCaseLoading, setIsCaseLoading] = useState(false);
+
+  // 知识图谱推理功能状态
+  const [isGraphReasoningEnabled, setIsGraphReasoningEnabled] = useState(false);
+  const [showGraphReasoningTip, setShowGraphReasoningTip] = useState(false);
+
+  // 切换知识图谱推理模式
+  const toggleGraphReasoning = () => {
+    const newState = !isGraphReasoningEnabled;
+    setIsGraphReasoningEnabled(newState);
+    if (newState) {
+      setShowGraphReasoningTip(true);
+      setTimeout(() => setShowGraphReasoningTip(false), 4000);
+    }
+  };
+
+  // 用于追踪是否已经加载过会话
+  const loadedSessionRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (sessionId) {
-      // Skip reload if we already have messages for this session (e.g. just navigated after first send)
-      if (currentSessionId === sessionId && messages.length > 0) return;
+    // 如果是"开启新会话"操作，清空当前会话
+    if (isNewChatRequest) {
+      setMessages([]);
+      setCurrentSessionId(null);
+      loadedSessionRef.current = null;
+      // 清除 location.state，避免刷新时重复触发
+      window.history.replaceState({}, '', '/chat');
+      return;
+    }
+
+    // 如果有 sessionId 且还没加载过这个会话
+    if (sessionId && loadedSessionRef.current !== sessionId) {
+      loadedSessionRef.current = sessionId;
       apiRequest(`/chat/sessions/${sessionId}`)
         .then((session: any) => {
           const msgs: Message[] = session.messages.map((m: any) => ({
@@ -96,11 +154,9 @@ export const ChatPage = () => {
         .catch(() => {
           navigate('/chat', { replace: true });
         });
-    } else {
-      setMessages([]);
-      setCurrentSessionId(null);
     }
-  }, [sessionId, navigate]);
+    // 如果没有 sessionId 且不是"开启新会话"，保持当前会话状态（不做任何操作）
+  }, [sessionId, isNewChatRequest]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -117,8 +173,12 @@ export const ChatPage = () => {
     const newMessages: Message[] = [...messages, { role: 'user', content: userMsg, timestamp: Date.now() }];
     setMessages(newMessages);
     setIsLoading(true);
+    setLoadingStep(selectedCases.length > 0 ? '正在加载指定病例...' : '正在检索相关病例...');
 
     try {
+      // Simulate loading steps for better UX
+      setTimeout(() => setLoadingStep('正在生成回答...'), 1500);
+
       const response = await apiRequest<{
         session_id: string;
         content: string;
@@ -130,6 +190,7 @@ export const ChatPage = () => {
           session_id: currentSessionId || null,
           message: userMsg,
           history: [],
+          case_ids: selectedCases.map(c => c.id),
         }),
       });
 
@@ -182,6 +243,7 @@ export const ChatPage = () => {
       }]);
     } finally {
       setIsLoading(false);
+      setLoadingStep('');
     }
   };
 
@@ -214,13 +276,39 @@ export const ChatPage = () => {
     }
   };
 
-  const handleViewSection = async (sectionId: string) => {
-    setIsSectionLoading(true);
+  // 获取病例详情用于弹窗显示
+  const [selectedCaseDetail, setSelectedCaseDetail] = useState<{
+    id: string;
+    title: string;
+    case_number: number | null;
+    chief_complaint?: string;
+    diseases?: string[];
+    key_treatments?: string[];
+    key_findings?: string;
+    learning_points?: string;
+    raw_markdown?: string;
+  } | null>(null);
+
+  const handleViewSource = async (source: Source) => {
+    // 统一在弹窗中显示病例详情，不跳转
     try {
-      const data = await apiRequest<SectionDetail>(`/cases/sections/${sectionId}`);
-      setSelectedSection(data);
-    } catch {
+      setIsSectionLoading(true);
+      // 获取病例详情
+      const data = await apiRequest<{
+        id: string;
+        title: string;
+        case_number: number | null;
+        chief_complaint?: string;
+        diseases?: string[];
+        key_treatments?: string[];
+        key_findings?: string;
+        learning_points?: string;
+        raw_markdown?: string;
+      }>(`/cases/${source.case_id}`);
+      setSelectedCaseDetail(data);
       setSelectedSection(null);
+    } catch (error) {
+      console.error('Failed to load case:', error);
     } finally {
       setIsSectionLoading(false);
     }
@@ -371,6 +459,45 @@ export const ChatPage = () => {
     .finally(() => setIsGraphLoading(false));
   };
 
+  // 打开病例选择器并加载病例列表
+  const openCaseSelector = async () => {
+    setIsCaseSelectorOpen(true);
+    if (availableCases.length === 0) {
+      setIsCaseLoading(true);
+      try {
+        const data = await apiRequest<{ cases: CaseForAttachment[]; total: number }>('/cases?limit=100');
+        setAvailableCases(data.cases);
+      } catch (error) {
+        console.error('Failed to load cases:', error);
+      } finally {
+        setIsCaseLoading(false);
+      }
+    }
+  };
+
+  // 选择/取消选择病例
+  const toggleCaseSelection = (caseItem: CaseForAttachment) => {
+    setSelectedCases(prev => {
+      const isSelected = prev.some(c => c.id === caseItem.id);
+      if (isSelected) {
+        return prev.filter(c => c.id !== caseItem.id);
+      } else {
+        return [...prev, caseItem];
+      }
+    });
+  };
+
+  // 移除已选择的病例
+  const removeSelectedCase = (caseId: string) => {
+    setSelectedCases(prev => prev.filter(c => c.id !== caseId));
+  };
+
+  // 过滤病例列表
+  const filteredCases = availableCases.filter(c =>
+    c.title.toLowerCase().includes(caseSearchQuery.toLowerCase()) ||
+    c.diseases?.some(d => d.toLowerCase().includes(caseSearchQuery.toLowerCase()))
+  );
+
   const extractText = (children: React.ReactNode): string => {
     if (typeof children === 'string') return children;
     if (typeof children === 'number') return String(children);
@@ -433,11 +560,11 @@ export const ChatPage = () => {
                 newParts.push(
                   <sup
                     key={`cite-${key}-${i}`}
-                    onClick={() => src && handleViewSection(src.section_id)}
+                    onClick={() => src && handleViewSource(src)}
                     onMouseEnter={() => onHoverCitation?.(srcIdx)}
                     onMouseLeave={() => onHoverCitation?.(null)}
                     className="ml-0.5 px-1 py-0.5 text-[10px] bg-primary/15 text-primary font-bold rounded cursor-pointer hover:bg-primary/30 transition-colors"
-                    title={src ? `${src.case_title} (${src.section_type})` : ''}
+                    title={src ? `${src.case_title}${src.section_type ? ` (${src.section_type})` : ''}` : ''}
                   >
                     {m[1]}
                   </sup>
@@ -735,7 +862,7 @@ export const ChatPage = () => {
                                       return (
                                         <button
                                           key={sIdx}
-                                          onClick={() => handleViewSection(source.section_id)}
+                                          onClick={() => handleViewSource(source)}
                                           onMouseEnter={() => setHoveredCitation(prev => ({ ...prev, [idx]: sIdx }))}
                                           onMouseLeave={() => setHoveredCitation(prev => ({ ...prev, [idx]: null }))}
                                           className={`py-1 px-3 rounded-full flex items-center gap-2 text-xs font-semibold transition-all cursor-pointer ${
@@ -745,7 +872,7 @@ export const ChatPage = () => {
                                           }`}
                                         >
                                           <BookOpen size={12} />
-                                          [{sIdx + 1}] 病例{source.case_number}: {source.case_title} ({source.section_type})
+                                          [{sIdx + 1}] 病例{source.case_number}: {source.case_title}{source.section_type && source.section_type !== '病例概要' ? ` (${source.section_type})` : ''}
                                         </button>
                                       );
                                     })}
@@ -786,10 +913,26 @@ export const ChatPage = () => {
                 {isLoading && (
                   <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex flex-col gap-4">
                     <div className="flex items-center gap-3 mb-2">
-                      <div className="h-8 w-8 bg-primary rounded-lg flex items-center justify-center text-white animate-pulse">
-                        <Cpu size={16} />
+                      <div className="h-8 w-8 bg-primary rounded-lg flex items-center justify-center text-white">
+                        <Loader2 size={16} className="animate-spin" />
                       </div>
-                      <span className="text-sm font-bold text-primary tracking-wide uppercase">AI is analyzing...</span>
+                      <div className="flex flex-col">
+                        <span className="text-sm font-bold text-primary tracking-wide uppercase">AI 正在分析</span>
+                        <span className="text-xs text-on-surface-variant flex items-center gap-2">
+                          {loadingStep.includes('检索') ? <Search size={12} /> : <Cpu size={12} />}
+                          {loadingStep || '处理中...'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="max-w-3xl glass-panel p-6 rounded-2xl border border-outline-variant/15">
+                      <div className="flex items-center gap-3 text-on-surface-variant">
+                        <div className="flex gap-1">
+                          <span className="w-2 h-2 bg-primary rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></span>
+                          <span className="w-2 h-2 bg-primary rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></span>
+                          <span className="w-2 h-2 bg-primary rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></span>
+                        </div>
+                        <span className="text-sm">{loadingStep || '正在基于病例库进行分析...'}</span>
+                      </div>
                     </div>
                   </motion.div>
                 )}
@@ -798,15 +941,59 @@ export const ChatPage = () => {
 
             {/* Input Area */}
             <div className="p-8 bg-surface-container-low/50 backdrop-blur-md border-t border-outline-variant/10">
+              {/* 已选择的病例显示 */}
+              {selectedCases.length > 0 && (
+                <div className="max-w-4xl mx-auto mb-3">
+                  <div className="flex flex-wrap gap-2 items-center">
+                    <span className="text-xs text-on-surface-variant font-medium">已选病例:</span>
+                    {selectedCases.map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-primary/10 text-primary rounded-full text-sm font-medium"
+                      >
+                        <FileText size={14} />
+                        <span>{c.title}</span>
+                        <button
+                          onClick={() => removeSelectedCase(c.id)}
+                          className="ml-1 hover:bg-primary/20 rounded-full p-0.5 transition-colors"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      onClick={() => setSelectedCases([])}
+                      className="text-xs text-on-surface-variant hover:text-error transition-colors"
+                    >
+                      清除全部
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="max-w-4xl mx-auto relative group">
                 <div className="absolute -inset-0.5 bg-gradient-to-r from-primary/20 to-secondary/20 rounded-2xl blur opacity-30 group-focus-within:opacity-100 transition duration-1000"></div>
                 <div className="relative bg-white rounded-xl shadow-lg flex items-center p-2">
-                  <button className="p-3 text-on-surface-variant hover:text-primary transition-colors">
+                  <button
+                    onClick={openCaseSelector}
+                    className={`p-3 transition-colors ${selectedCases.length > 0 ? 'text-primary' : 'text-on-surface-variant hover:text-primary'}`}
+                    title="选择病例作为上下文"
+                  >
                     <Paperclip size={20} />
+                  </button>
+                  <button
+                    onClick={toggleGraphReasoning}
+                    className={`p-3 transition-colors relative ${isGraphReasoningEnabled ? 'text-secondary' : 'text-on-surface-variant hover:text-secondary'}`}
+                    title="知识图谱推理"
+                  >
+                    <Network size={20} />
+                    {isGraphReasoningEnabled && (
+                      <span className="absolute -top-1 -right-1 w-2 h-2 bg-secondary rounded-full animate-pulse"></span>
+                    )}
                   </button>
                   <input
                     className="flex-1 border-none focus:ring-0 text-on-surface py-3 px-2 bg-transparent outline-none"
-                    placeholder="询问诊断、病理或临床指南..."
+                    placeholder={selectedCases.length > 0 ? `已选择 ${selectedCases.length} 个病例作为上下文...` : "询问诊断、病理或临床指南..."}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && handleSend()}
@@ -819,11 +1006,165 @@ export const ChatPage = () => {
                     <Send size={20} />
                   </button>
                 </div>
+
+                {/* 知识图谱推理模式提示 */}
+                <AnimatePresence>
+                  {showGraphReasoningTip && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -10 }}
+                      className="absolute left-0 right-0 -top-20 bg-secondary text-white px-4 py-3 rounded-xl shadow-lg z-10"
+                    >
+                      <div className="flex items-start gap-3">
+                        <Network size={20} className="flex-shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-bold text-sm">知识图谱推理模式已开启</p>
+                          <p className="text-xs text-white/80 mt-1">
+                            AI 将基于知识图谱进行多跳推理，发现疾病、症状、药物之间的隐含关联，提供更深入的临床洞察。
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => setShowGraphReasoningTip(false)}
+                          className="flex-shrink-0 hover:bg-white/20 rounded p-1 transition-colors"
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
               <p className="text-center mt-3 text-[10px] text-on-surface-variant font-medium uppercase tracking-[0.2em]">基于阜外深圳医院心血管病例库</p>
             </div>
           </main>
 
+
+          {/* 病例选择器弹窗 */}
+          <AnimatePresence>
+            {isCaseSelectorOpen && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="fixed inset-0 z-[100] flex items-center justify-center p-8 bg-surface/90 backdrop-blur-xl"
+                onClick={() => setIsCaseSelectorOpen(false)}
+              >
+                <motion.div
+                  initial={{ scale: 0.95, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.95, opacity: 0 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="bg-white rounded-2xl shadow-xl max-w-2xl w-full max-h-[80vh] overflow-hidden flex flex-col"
+                >
+                  {/* Header */}
+                  <div className="p-6 border-b border-outline-variant/10 flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-on-surface">选择病例作为上下文</h2>
+                      <p className="text-sm text-on-surface-variant mt-1">选择病例后，AI将基于这些病例内容回答问题</p>
+                    </div>
+                    <button
+                      onClick={() => setIsCaseSelectorOpen(false)}
+                      className="p-2 hover:bg-surface-container-high rounded-lg transition-colors"
+                    >
+                      <X size={24} className="text-on-surface-variant" />
+                    </button>
+                  </div>
+
+                  {/* Search */}
+                  <div className="p-4 border-b border-outline-variant/10">
+                    <div className="relative">
+                      <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant" />
+                      <input
+                        type="text"
+                        placeholder="搜索病例标题或诊断..."
+                        value={caseSearchQuery}
+                        onChange={(e) => setCaseSearchQuery(e.target.value)}
+                        className="w-full pl-10 pr-4 py-2.5 bg-surface-container-low rounded-lg border border-outline-variant/20 focus:border-primary focus:outline-none text-on-surface"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Case List */}
+                  <div className="flex-1 overflow-y-auto p-4">
+                    {isCaseLoading ? (
+                      <div className="flex items-center justify-center py-12">
+                        <Loader2 size={24} className="animate-spin text-primary" />
+                        <span className="ml-2 text-on-surface-variant">加载病例列表...</span>
+                      </div>
+                    ) : filteredCases.length === 0 ? (
+                      <div className="text-center py-12 text-on-surface-variant">
+                        {caseSearchQuery ? '未找到匹配的病例' : '暂无可用病例'}
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {filteredCases.map((caseItem) => {
+                          const isSelected = selectedCases.some(c => c.id === caseItem.id);
+                          return (
+                            <button
+                              key={caseItem.id}
+                              onClick={() => toggleCaseSelection(caseItem)}
+                              className={`w-full text-left p-4 rounded-xl border-2 transition-all ${
+                                isSelected
+                                  ? 'border-primary bg-primary/5'
+                                  : 'border-outline-variant/20 hover:border-primary/50 hover:bg-surface-container-low'
+                              }`}
+                            >
+                              <div className="flex items-start gap-3">
+                                <div className={`w-5 h-5 rounded flex-shrink-0 mt-0.5 flex items-center justify-center ${
+                                  isSelected ? 'bg-primary text-white' : 'border-2 border-outline-variant/30'
+                                }`}>
+                                  {isSelected && <Check size={14} />}
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <h3 className="font-medium text-on-surface truncate">
+                                    {caseItem.case_number ? `病例${caseItem.case_number}: ` : ''}{caseItem.title}
+                                  </h3>
+                                  {caseItem.diseases && caseItem.diseases.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-1">
+                                      {caseItem.diseases.slice(0, 3).map((d, i) => (
+                                        <span key={i} className="text-xs px-2 py-0.5 bg-error/10 text-error rounded-full">
+                                          {d}
+                                        </span>
+                                      ))}
+                                      {caseItem.diseases.length > 3 && (
+                                        <span className="text-xs text-on-surface-variant">+{caseItem.diseases.length - 3}</span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Footer */}
+                  <div className="p-4 border-t border-outline-variant/10 flex items-center justify-between bg-surface-container-low">
+                    <span className="text-sm text-on-surface-variant">
+                      已选择 {selectedCases.length} 个病例
+                    </span>
+                    <div className="flex gap-3">
+                      <button
+                        onClick={() => setSelectedCases([])}
+                        className="px-4 py-2 text-on-surface-variant hover:text-error transition-colors text-sm font-medium"
+                      >
+                        清除选择
+                      </button>
+                      <button
+                        onClick={() => setIsCaseSelectorOpen(false)}
+                        className="px-6 py-2 bg-primary text-white rounded-lg font-medium hover:bg-primary/90 transition-colors"
+                      >
+                        确认
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Graph Modal */}
           <AnimatePresence>
@@ -904,46 +1245,184 @@ export const ChatPage = () => {
             )}
           </AnimatePresence>
 
+          {/* 病例详情弹窗 */}
           <AnimatePresence>
-            {selectedSection && (
+            {selectedCaseDetail && (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
-                onClick={() => setSelectedSection(null)}
+                onClick={() => setSelectedCaseDetail(null)}
               >
                 <motion.div
                   initial={{ scale: 0.95, opacity: 0 }}
                   animate={{ scale: 1, opacity: 1 }}
                   exit={{ scale: 0.95, opacity: 0 }}
                   onClick={(e) => e.stopPropagation()}
-                  className="bg-white rounded-2xl shadow-xl max-w-2xl w-full max-h-[80vh] overflow-y-auto"
+                  className="bg-white rounded-2xl shadow-xl max-w-3xl w-full max-h-[85vh] overflow-y-auto"
                 >
                   <div className="sticky top-0 bg-white border-b border-outline-variant/10 p-6 flex items-center justify-between">
                     <div>
                       <h2 className="font-headline text-2xl font-bold text-on-surface">
-                        病例 {selectedSection.case_number}: {selectedSection.case_title}
+                        {selectedCaseDetail.title}
                       </h2>
-                      <p className="text-on-surface-variant text-sm mt-1">
-                        {selectedSection.section_type}
-                      </p>
+                      {selectedCaseDetail.case_number && (
+                        <p className="text-on-surface-variant text-sm mt-1">
+                          病例 {selectedCaseDetail.case_number}
+                        </p>
+                      )}
                     </div>
                     <button
-                      onClick={() => setSelectedSection(null)}
+                      onClick={() => setSelectedCaseDetail(null)}
                       className="p-2 hover:bg-surface-container-high rounded-lg transition-colors"
                     >
                       <X size={24} className="text-on-surface-variant" />
                     </button>
                   </div>
 
-                  <div className="p-6">
+                  <div className="p-6 space-y-6">
                     {isSectionLoading ? (
                       <div className="py-12 text-center text-on-surface-variant">加载中...</div>
                     ) : (
-                      <div className="bg-surface-container-low p-4 rounded-lg text-on-surface text-sm leading-relaxed whitespace-pre-wrap">
-                        {selectedSection.content}
-                      </div>
+                      <>
+                        {/* Key Medical Info - 和知识库一样的样式 */}
+                        {(selectedCaseDetail.diseases?.length || selectedCaseDetail.key_treatments?.length) && (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {selectedCaseDetail.diseases && selectedCaseDetail.diseases.length > 0 && (
+                              <div className="bg-error/5 rounded-xl p-4">
+                                <div className="flex items-center gap-2 mb-3">
+                                  <Stethoscope size={18} className="text-error" />
+                                  <h3 className="font-bold text-error">诊断疾病</h3>
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                  {selectedCaseDetail.diseases.map((d, i) => (
+                                    <span key={i} className="px-3 py-1 rounded-full bg-error/10 text-error text-sm font-medium">
+                                      {d}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {selectedCaseDetail.key_treatments && selectedCaseDetail.key_treatments.length > 0 && (
+                              <div className="bg-primary/5 rounded-xl p-4">
+                                <div className="flex items-center gap-2 mb-3">
+                                  <Pill size={18} className="text-primary" />
+                                  <h3 className="font-bold text-primary">关键诊疗</h3>
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                  {selectedCaseDetail.key_treatments.map((t, i) => (
+                                    <span key={i} className="px-3 py-1 rounded-full bg-primary/10 text-primary text-sm font-medium">
+                                      {t}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Chief Complaint */}
+                        {selectedCaseDetail.chief_complaint && (
+                          <div className="bg-surface-container-low rounded-xl p-4">
+                            <div className="flex items-center gap-2 mb-2">
+                              <ClipboardList size={18} className="text-on-surface-variant" />
+                              <h3 className="font-bold">主诉</h3>
+                            </div>
+                            <p className="text-on-surface">{selectedCaseDetail.chief_complaint}</p>
+                          </div>
+                        )}
+
+                        {/* Key Findings */}
+                        {selectedCaseDetail.key_findings && (
+                          <div className="bg-secondary/5 rounded-xl p-4">
+                            <h3 className="font-bold text-secondary mb-2">关键发现</h3>
+                            <p className="text-on-surface-variant leading-relaxed">{selectedCaseDetail.key_findings}</p>
+                          </div>
+                        )}
+
+                        {/* Learning Points */}
+                        {selectedCaseDetail.learning_points && (
+                          <div className="bg-amber-50 rounded-xl p-4 border border-amber-200">
+                            <div className="flex items-center gap-2 mb-2">
+                              <Lightbulb size={18} className="text-amber-600" />
+                              <h3 className="font-bold text-amber-700">学习要点</h3>
+                            </div>
+                            <p className="text-amber-900 leading-relaxed">{selectedCaseDetail.learning_points}</p>
+                          </div>
+                        )}
+
+                        {/* Collapsible Original Content - 和知识库一样的组件 */}
+                        {selectedCaseDetail.raw_markdown && (
+                          <div className="mt-4">
+                            <button
+                              onClick={() => {
+                                const details = document.getElementById('raw-markdown-details');
+                                if (details) {
+                                  details.classList.toggle('hidden');
+                                }
+                              }}
+                              className="flex items-center gap-2 text-primary font-medium hover:opacity-80 transition-opacity"
+                            >
+                              <ChevronDown size={18} className="transform transition-transform" />
+                              展开原文
+                            </button>
+
+                            <div id="raw-markdown-details" className="hidden mt-4 p-4 bg-gray-50 rounded-lg border border-gray-200">
+                              <div className="markdown-content prose prose-sm max-w-none">
+                                <ReactMarkdown
+                                  remarkPlugins={[remarkGfm, remarkMath]}
+                                  rehypePlugins={[[
+                                    rehypeKatex,
+                                    { strict: false, trust: true, throwOnError: false }
+                                  ]]}
+                                  components={{
+                                    img: ({ src, alt, ...props }) => {
+                                      if (!src) return null;
+                                      let imgSrc = src;
+                                      if (src.startsWith('/static/')) {
+                                        imgSrc = `http://159.75.222.151:8000${src}`;
+                                      } else if (src.startsWith('images/')) {
+                                        imgSrc = `http://159.75.222.151:8000/static/${src}`;
+                                      }
+                                      return (
+                                        <img
+                                          src={imgSrc}
+                                          alt={alt || '病例图片'}
+                                          className="max-w-full h-auto rounded-lg shadow-sm my-4"
+                                          loading="lazy"
+                                          onClick={() => imgSrc && window.open(imgSrc, '_blank')}
+                                          onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                          {...props}
+                                        />
+                                      );
+                                    },
+                                    table: ({ children }) => (
+                                      <div className="overflow-x-auto my-4">
+                                        <table className="min-w-full border-collapse border border-gray-300">{children}</table>
+                                      </div>
+                                    ),
+                                    h1: ({ children }) => <h1 className="text-2xl font-bold mt-6 mb-3 text-gray-900">{children}</h1>,
+                                    h2: ({ children }) => <h2 className="text-xl font-bold mt-5 mb-2 text-gray-900">{children}</h2>,
+                                    h3: ({ children }) => <h3 className="text-lg font-bold mt-4 mb-2 text-gray-900">{children}</h3>,
+                                    p: ({ children }) => <p className="my-2 leading-relaxed text-gray-700">{children}</p>,
+                                    ul: ({ children }) => <ul className="list-disc list-inside my-2 space-y-1">{children}</ul>,
+                                    ol: ({ children }) => <ol className="list-decimal list-inside my-2 space-y-1">{children}</ol>,
+                                    a: ({ href, children }) => (
+                                      <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">
+                                        {children}
+                                      </a>
+                                    ),
+                                  }}
+                                >
+                                  {selectedCaseDetail.raw_markdown}
+                                </ReactMarkdown>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 </motion.div>

@@ -4,12 +4,24 @@ from sqlalchemy.orm import Session
 from datetime import datetime
 
 from ..core.dependencies import get_db, get_current_user
+from ..config import settings
 from ..models.user import User
 from ..models.chat import ChatSession, ChatMessage
+from ..models.user_config import UserApiConfig
 from ..schemas.chat import ChatMessageRequest, RenameChatSession
 from ..services.rag_service import handle_chat_message
 
 router = APIRouter()
+
+
+def get_user_api_config(user_config: UserApiConfig | None) -> dict:
+    """Get user's API config with system defaults fallback."""
+    return {
+        "llm_api_key": user_config.llm_api_key if user_config and user_config.llm_api_key else settings.OPENAI_API_KEY,
+        "llm_api_base": user_config.llm_api_base if user_config and user_config.llm_api_base else settings.OPENAI_BASE_URL,
+        "llm_model": user_config.llm_model if user_config and user_config.llm_model else settings.OPENAI_MODEL,
+        "embedding_model": user_config.embedding_model if user_config and user_config.embedding_model else settings.EMBEDDING_MODEL,
+    }
 
 
 @router.post("/message")
@@ -18,11 +30,17 @@ def send_message(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # Get user's API config
+    user_config = db.query(UserApiConfig).filter(UserApiConfig.user_id == current_user.id).first()
+    api_config = get_user_api_config(user_config)
+
     return handle_chat_message(
         db=db,
         user_id=str(current_user.id),
         message=req.message,
         session_id=str(req.session_id) if req.session_id else None,
+        api_config=api_config,
+        case_ids=req.case_ids or [],
     )
 
 

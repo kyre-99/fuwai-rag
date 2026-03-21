@@ -23,6 +23,9 @@ class UserApiConfig(Base):
     llm_api_base = Column(String(256), nullable=True, default="https://api.openai.com/v1")
     llm_model = Column(String(100), nullable=True, default="gpt-4o-mini")
 
+    # Embedding model configuration (uses same API key as LLM)
+    embedding_model = Column(String(100), nullable=True, default="text-embedding-3-small")
+
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

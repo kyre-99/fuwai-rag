@@ -1,12 +1,21 @@
 """Clinical case model with medical fields extracted from parsed documents."""
 import uuid
-from sqlalchemy import Column, String, Integer, Text, Float, ForeignKey, Enum as SQLEnum, DateTime
+from sqlalchemy import Column, String, Integer, Text, Float, ForeignKey, Enum as SQLEnum, DateTime, Index
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY
 from sqlalchemy.orm import relationship
 from datetime import datetime
 import enum
 
 from ..database import Base
+
+# Import Vector type for pgvector - will be available after pgvector is installed
+try:
+    from pgvector.sqlalchemy import Vector
+    HAS_PGVECTOR = True
+except ImportError:
+    HAS_PGVECTOR = False
+    # Fallback: create a placeholder type for migrations
+    Vector = lambda dim: Float
 
 
 class SourceType(str, enum.Enum):
@@ -70,6 +79,14 @@ class ClinicalCase(Base):
 
     # 摘要（用于卡片展示）
     summary = Column(Text, nullable=True)  # AI 生成的摘要
+
+    # 学习要点
+    learning_points = Column(Text, nullable=True)  # 学习要点/讨论要点
+
+    # 向量嵌入
+    embedding = Column(Vector(1536), nullable=True)  # OpenAI text-embedding-3-small 维度
+    embedding_model = Column(String(100), nullable=True)
+    embedding_generated_at = Column(DateTime, nullable=True)
 
     # 时间戳
     created_at = Column(DateTime, default=datetime.utcnow)

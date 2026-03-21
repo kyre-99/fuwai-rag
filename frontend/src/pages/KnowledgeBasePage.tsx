@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   X,
   Database,
   User,
@@ -17,6 +18,9 @@ import {
   ClipboardList,
   Trash2,
   CheckCircle,
+  Lightbulb,
+  FileUp,
+  Brain,
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -42,6 +46,7 @@ interface ClinicalCase {
   diseases: string[] | null;
   key_treatments: string[] | null;
   summary: string | null;
+  learning_points: string | null;
   created_at: string;
 }
 
@@ -118,11 +123,39 @@ const ProcessingBadge = ({ status, error }: { status: string; error?: string | n
   return <span className="text-[10px] text-outline font-medium">等待处理</span>;
 };
 
+// Collapsible Original Content Component
+const CollapsibleOriginalContent = ({ rawMarkdown }: { rawMarkdown: string | null }) => {
+  const [expanded, setExpanded] = useState(false);
+
+  if (!rawMarkdown) return null;
+
+  return (
+    <div className="mt-4">
+      <button
+        onClick={() => setExpanded(!expanded)}
+        className="flex items-center gap-2 text-primary font-medium hover:opacity-80 transition-opacity"
+      >
+        <ChevronDown
+          size={18}
+          className={`transform transition-transform ${expanded ? 'rotate-180' : ''}`}
+        />
+        {expanded ? '收起原文' : '展开原文'}
+      </button>
+
+      {expanded && (
+        <div className="mt-4 p-4 bg-gray-50 rounded-lg border border-gray-200">
+          <MarkdownRenderer content={rawMarkdown} />
+        </div>
+      )}
+    </div>
+  );
+};
+
 const DocumentCard = ({ c, deptId, onView, onDelete }: { c: ClinicalCase; deptId: string; onView: (id: string) => void; onDelete: (id: string) => void }) => {
   return (
     <div className="bg-white p-6 rounded-2xl shadow-sm border border-outline-variant/10 flex flex-col justify-between hover:shadow-md transition-all">
       <div>
-        <div className="flex justify-between items-start mb-4">
+        <div className="flex justify-between items-start mb-3">
           <DepartmentIcon deptId={deptId} />
           <div className="flex items-center gap-2">
             {c.case_number && (
@@ -147,23 +180,18 @@ const DocumentCard = ({ c, deptId, onView, onDelete }: { c: ClinicalCase; deptId
             )}
           </div>
         </div>
-        <h3 className="font-headline text-base font-bold mb-2 line-clamp-2">{c.title}</h3>
-
-        {/* Summary */}
-        {c.summary && (
-          <p className="text-on-surface-variant text-xs mb-3 line-clamp-2">{c.summary}</p>
-        )}
+        <h3 className="font-headline text-base font-bold mb-3 line-clamp-2">{c.title}</h3>
 
         {/* Patient info */}
         {(c.patient_age || c.patient_gender) && (
-          <p className="text-on-surface-variant text-xs mb-3">
+          <p className="text-on-surface-variant text-xs mb-2">
             患者：{c.patient_gender || ''}{c.patient_age ? `${c.patient_age}岁` : ''}
           </p>
         )}
 
         {/* Diseases tags */}
         {c.diseases && c.diseases.length > 0 && (
-          <div className="flex flex-wrap gap-1 mb-3">
+          <div className="flex flex-wrap gap-1 mb-2">
             {c.diseases.slice(0, 3).map((d, i) => (
               <span key={i} className="text-[10px] px-2 py-0.5 rounded-full bg-error/10 text-error font-medium">
                 {d}
@@ -176,9 +204,32 @@ const DocumentCard = ({ c, deptId, onView, onDelete }: { c: ClinicalCase; deptId
             )}
           </div>
         )}
+
+        {/* Key treatments */}
+        {c.key_treatments && c.key_treatments.length > 0 && (
+          <div className="flex flex-wrap gap-1 mb-2">
+            {c.key_treatments.slice(0, 3).map((t, i) => (
+              <span key={i} className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium">
+                {t}
+              </span>
+            ))}
+            {c.key_treatments.length > 3 && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-surface-container text-on-surface-variant">
+                +{c.key_treatments.length - 3}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Learning points preview */}
+        {c.learning_points && (
+          <p className="text-on-surface-variant text-xs line-clamp-2 mt-2">
+            💡 {c.learning_points}
+          </p>
+        )}
       </div>
 
-      <div className="flex items-center justify-between pt-4 border-t border-outline-variant/5">
+      <div className="flex items-center justify-between pt-4 border-t border-outline-variant/5 mt-3">
         <SourceTypeBadge sourceType={c.source_type} />
         <button
           onClick={() => onView(c.id)}
@@ -297,6 +348,8 @@ export const KnowledgeBasePage = () => {
   const [apiStatus, setApiStatus] = useState<ApiConfigStatus | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadMessage, setUploadMessage] = useState('');
+  const [uploadStep, setUploadStep] = useState<string>('');
+  const [showUploadModal, setShowUploadModal] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Processing notification state
@@ -333,6 +386,7 @@ export const KnowledgeBasePage = () => {
       if (completed.length > 0 && lastCheckTimeRef.current) {
         setNotificationMessage(`PDF 解析完成！成功处理 ${completed.length} 个病例`);
         setShowNotification(true);
+        setShowUploadModal(false);
         // 刷新列表
         fetchCases(page, search, departmentId);
       }
@@ -383,6 +437,14 @@ export const KnowledgeBasePage = () => {
       return () => clearTimeout(timer);
     }
   }, [showNotification]);
+
+  // Handle case query parameter from URL (for navigation from chat)
+  useEffect(() => {
+    const caseId = searchParams.get('case');
+    if (caseId) {
+      handleViewCase(caseId);
+    }
+  }, [searchParams]);
 
   const fetchCases = async (p: number, q: string, dept: string) => {
     setIsLoading(true);
@@ -472,7 +534,9 @@ export const KnowledgeBasePage = () => {
     }
 
     setIsUploading(true);
-    setUploadMessage(`上传中... (${fileSizeMB.toFixed(1)}MB)`);
+    setShowUploadModal(true);
+    setUploadStep('正在上传文件...');
+    setUploadMessage('');
 
     try {
       const formData = new FormData();
@@ -480,6 +544,9 @@ export const KnowledgeBasePage = () => {
       formData.append('department', departmentId);
 
       console.log('[Upload] Starting upload:', file.name, 'size:', fileSizeMB.toFixed(1), 'MB');
+
+      // Step 1: Upload
+      setTimeout(() => setUploadStep('文件上传中...'), 500);
 
       const response = await apiRequest<{ message: string; task_id: string }>(
         '/upload/upload',
@@ -491,10 +558,25 @@ export const KnowledgeBasePage = () => {
       );
 
       console.log('[Upload] Response:', response);
-      setUploadMessage('✓ 上传成功！正在后台解析...');
 
-      // 开始轮询检查处理状态
+      // Step 2: Parsing
+      setUploadStep('MinerU 解析 PDF 中...');
+
+      // Start polling check processing status
       startPolling();
+
+      // Update step while polling
+      const stepInterval = setInterval(() => {
+        setUploadStep(prev => {
+          if (prev.includes('解析')) return '正在提取病例内容...';
+          if (prev.includes('提取')) return '正在生成 AI 分析...';
+          if (prev.includes('AI')) return '正在生成向量索引...';
+          return prev;
+        });
+      }, 5000);
+
+      // Stop interval after 2 minutes max
+      setTimeout(() => clearInterval(stepInterval), 120000);
 
     } catch (err: any) {
       console.error('[Upload] Error:', err);
@@ -509,6 +591,7 @@ export const KnowledgeBasePage = () => {
         }
       }
       setUploadMessage(errorMsg);
+      setShowUploadModal(false);
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) {
@@ -661,6 +744,65 @@ export const KnowledgeBasePage = () => {
         </main>
       </div>
 
+      {/* Upload Progress Modal */}
+      <AnimatePresence>
+        {showUploadModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white rounded-2xl shadow-xl max-w-md w-full p-8"
+            >
+              <div className="flex flex-col items-center text-center">
+                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mb-4">
+                  <FileUp size={32} className="text-primary animate-pulse" />
+                </div>
+                <h3 className="font-headline text-xl font-bold text-on-surface mb-2">正在处理 PDF</h3>
+                <p className="text-on-surface-variant text-sm mb-6">{uploadStep}</p>
+
+                {/* Progress Steps */}
+                <div className="w-full space-y-3">
+                  <div className="flex items-center gap-3 text-sm">
+                    <div className={`w-6 h-6 rounded-full flex items-center justify-center ${uploadStep.includes('上传') ? 'bg-primary text-white' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                      {uploadStep.includes('上传') ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle size={14} />}
+                    </div>
+                    <span className={uploadStep.includes('上传') ? 'text-primary font-medium' : 'text-on-surface-variant'}>文件上传</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-sm">
+                    <div className={`w-6 h-6 rounded-full flex items-center justify-center ${uploadStep.includes('解析') ? 'bg-primary text-white' : uploadStep.includes('提取') || uploadStep.includes('AI') || uploadStep.includes('向量') ? 'bg-secondary text-white' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                      {uploadStep.includes('解析') ? <Loader2 size={14} className="animate-spin" /> : (uploadStep.includes('提取') || uploadStep.includes('AI') || uploadStep.includes('向量')) ? <CheckCircle size={14} /> : <FileText size={14} />}
+                    </div>
+                    <span className={uploadStep.includes('解析') ? 'text-primary font-medium' : 'text-on-surface-variant'}>MinerU 解析</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-sm">
+                    <div className={`w-6 h-6 rounded-full flex items-center justify-center ${uploadStep.includes('提取') ? 'bg-primary text-white' : uploadStep.includes('AI') || uploadStep.includes('向量') ? 'bg-secondary text-white' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                      {uploadStep.includes('提取') ? <Loader2 size={14} className="animate-spin" /> : uploadStep.includes('AI') || uploadStep.includes('向量') ? <CheckCircle size={14} /> : <Stethoscope size={14} />}
+                    </div>
+                    <span className={uploadStep.includes('提取') ? 'text-primary font-medium' : 'text-on-surface-variant'}>病例提取</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-sm">
+                    <div className={`w-6 h-6 rounded-full flex items-center justify-center ${uploadStep.includes('AI') || uploadStep.includes('向量') ? 'bg-primary text-white' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                      {uploadStep.includes('AI') || uploadStep.includes('向量') ? <Loader2 size={14} className="animate-spin" /> : <Brain size={14} />}
+                    </div>
+                    <span className={uploadStep.includes('AI') || uploadStep.includes('向量') ? 'text-primary font-medium' : 'text-on-surface-variant'}>AI 分析 & 向量化</span>
+                  </div>
+                </div>
+
+                <p className="text-xs text-on-surface-variant mt-6">
+                  请勿关闭此页面，处理完成后将自动显示结果
+                </p>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Case Detail Modal */}
       <AnimatePresence>
         {selectedCase && (
@@ -757,7 +899,7 @@ export const KnowledgeBasePage = () => {
                       </div>
                     )}
 
-                    {/* Chief Complaint & Diagnosis */}
+                    {/* Chief Complaint */}
                     {selectedCase.chief_complaint && (
                       <div className="bg-surface-container-low rounded-xl p-4">
                         <div className="flex items-center gap-2 mb-2">
@@ -768,6 +910,26 @@ export const KnowledgeBasePage = () => {
                       </div>
                     )}
 
+                    {/* Key Findings */}
+                    {selectedCase.key_findings && (
+                      <div className="bg-secondary/5 rounded-xl p-4">
+                        <h3 className="font-bold text-secondary mb-2">关键发现</h3>
+                        <p className="text-on-surface-variant leading-relaxed">{selectedCase.key_findings}</p>
+                      </div>
+                    )}
+
+                    {/* Learning Points */}
+                    {selectedCase.learning_points && (
+                      <div className="bg-amber-50 rounded-xl p-4 border border-amber-200">
+                        <div className="flex items-center gap-2 mb-2">
+                          <Lightbulb size={18} className="text-amber-600" />
+                          <h3 className="font-bold text-amber-700">学习要点</h3>
+                        </div>
+                        <p className="text-amber-900 leading-relaxed">{selectedCase.learning_points}</p>
+                      </div>
+                    )}
+
+                    {/* Diagnostic Basis */}
                     {selectedCase.diagnostic_basis && (
                       <div>
                         <h3 className="font-headline text-lg font-bold text-on-surface mb-3">诊断依据</h3>
@@ -775,25 +937,8 @@ export const KnowledgeBasePage = () => {
                       </div>
                     )}
 
-                    {selectedCase.key_findings && (
-                      <div>
-                        <h3 className="font-headline text-lg font-bold text-on-surface mb-3">关键发现</h3>
-                        <p className="text-on-surface-variant leading-relaxed">{selectedCase.key_findings}</p>
-                      </div>
-                    )}
-
-                    {/* Original Content */}
-                    {selectedCase.raw_markdown && (
-                      <div>
-                        <h3 className="font-headline text-lg font-bold text-on-surface mb-3 flex items-center gap-2">
-                          <FileText size={18} />
-                          原始病历
-                        </h3>
-                        <div className="bg-surface-container-low p-6 rounded-xl overflow-auto">
-                          <MarkdownRenderer content={selectedCase.raw_markdown} />
-                        </div>
-                      </div>
-                    )}
+                    {/* Collapsible Original Content */}
+                    <CollapsibleOriginalContent rawMarkdown={selectedCase.raw_markdown} />
                   </>
                 )}
               </div>

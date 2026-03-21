@@ -2,7 +2,6 @@ import React from 'react';
 import {
   MessageSquare,
   History,
-  Plus,
   LogOut,
   Activity,
   Settings,
@@ -34,9 +33,13 @@ export const Sidebar = () => {
   const selectedDepartment = searchParams.get('department') || 'cardiovascular';
 
   const navItems = [
-    { icon: MessageSquare, label: '当前会话', path: '/chat' },
+    { icon: MessageSquare, label: '开启新对话', path: '/chat', isNew: true },
     { icon: History, label: '对话历史', path: '/history' },
   ];
+
+  const handleNewChat = () => {
+    navigate('/chat', { state: { newChat: Date.now() } });
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -67,18 +70,33 @@ export const Sidebar = () => {
 
       <nav className="flex-1 px-4 space-y-1">
         {navItems.map((item) => (
-          <Link
-            key={item.path}
-            to={item.path}
-            className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-all duration-200 font-medium text-sm ${
-              location.pathname === item.path
-                ? 'bg-white text-primary shadow-sm font-bold'
-                : 'text-on-surface-variant hover:bg-surface-container-high'
-            }`}
-          >
-            <item.icon size={18} />
-            <span>{item.label}</span>
-          </Link>
+          item.isNew ? (
+            <button
+              key={item.path}
+              onClick={handleNewChat}
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all duration-200 font-medium text-sm ${
+                location.pathname === item.path
+                  ? 'bg-white text-primary shadow-sm font-bold'
+                  : 'text-on-surface-variant hover:bg-surface-container-high'
+              }`}
+            >
+              <item.icon size={18} />
+              <span>{item.label}</span>
+            </button>
+          ) : (
+            <Link
+              key={item.path}
+              to={item.path}
+              className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-all duration-200 font-medium text-sm ${
+                location.pathname === item.path
+                  ? 'bg-white text-primary shadow-sm font-bold'
+                  : 'text-on-surface-variant hover:bg-surface-container-high'
+              }`}
+            >
+              <item.icon size={18} />
+              <span>{item.label}</span>
+            </Link>
+          )
         ))}
 
         {location.pathname === '/knowledge' && (
@@ -108,14 +126,6 @@ export const Sidebar = () => {
       </nav>
 
       <div className="px-4 mt-auto space-y-1">
-        <button
-          onClick={() => navigate('/chat', { state: { newChat: Date.now() } })}
-          className="w-full bg-primary text-on-primary py-3 px-4 rounded-lg font-bold flex items-center justify-center gap-2 mb-6 hover:opacity-90 transition-opacity"
-        >
-          <Plus size={18} />
-          <span>开启新会话</span>
-        </button>
-
         <button
           onClick={handleLogout}
           className="w-full flex items-center gap-3 text-on-surface-variant px-4 py-3 hover:bg-surface-container-high rounded-lg transition-all text-sm font-medium"
