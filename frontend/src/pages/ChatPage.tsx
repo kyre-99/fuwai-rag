@@ -117,7 +117,67 @@ const ReasoningD3Graph = React.memo(({
     const getEdgeWidth = (e: any) => (keyEdges && keyEdges.has(getEdgeKey(e))) ? 2.5 : 1.5;
     const getEdgeLabelColor = (e: any) => (keyEdges && keyEdges.has(getEdgeKey(e))) ? '#0d9488' : '#9ca3af';
 
-    const simNodes = nodes.map(n => ({ ...n, x: width / 2, y: height / 2 }));
+    // 检测连通分量，为不同子图分配不同的初始位置
+    const nodeToComponent: Map<string, number> = new Map();
+    const componentNodes: Map<number, string[]> = new Map();
+    let componentId = 0;
+
+    // 使用 BFS 找连通分量
+    const visited = new Set<string>();
+    const adjacency: Map<string, Set<string>> = new Map();
+
+    // 构建邻接表
+    nodes.forEach(n => adjacency.set(n.id, new Set()));
+    edges.forEach(e => {
+      adjacency.get(e.source)?.add(e.target);
+      adjacency.get(e.target)?.add(e.source);
+    });
+
+    // BFS 找每个连通分量
+    nodes.forEach(n => {
+      if (visited.has(n.id)) return;
+      const queue = [n.id];
+      const component: string[] = [];
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (visited.has(current)) continue;
+        visited.add(current);
+        component.push(current);
+        nodeToComponent.set(current, componentId);
+        adjacency.get(current)?.forEach(neighbor => {
+          if (!visited.has(neighbor)) queue.push(neighbor);
+        });
+      }
+      componentNodes.set(componentId, component);
+      componentId++;
+    });
+
+    // 为每个连通分量设置不同的初始位置（围绕中心螺旋分布）
+    const numComponents = componentNodes.size;
+    const simNodes = nodes.map((n, i) => {
+      const compId = nodeToComponent.get(n.id) || 0;
+      const compSize = componentNodes.get(compId)?.length || 1;
+
+      if (numComponents === 1) {
+        // 单一连通分量：所有节点从中心开始
+        return { ...n, x: width / 2, y: height / 2 };
+      } else {
+        // 多个连通分量：每个分量分配一个扇形区域
+        const angle = (compId / numComponents) * 2 * Math.PI - Math.PI / 2;
+        const radius = Math.min(width, height) * 0.15; // 各分量中心距离画布中心的半径
+        const centerX = width / 2 + radius * Math.cos(angle);
+        const centerY = height / 2 + radius * Math.sin(angle);
+
+        // 同一分量内的节点围绕分量中心随机分布
+        const localAngle = Math.random() * 2 * Math.PI;
+        const localRadius = Math.min(compSize * 10, 50) * Math.random();
+        return {
+          ...n,
+          x: centerX + localRadius * Math.cos(localAngle),
+          y: centerY + localRadius * Math.sin(localAngle)
+        };
+      }
+    });
     const simEdges = edges.map(e => ({ ...e }));
 
     if (simulationRef.current) {
@@ -125,10 +185,14 @@ const ReasoningD3Graph = React.memo(({
     }
 
     const simulation = d3.forceSimulation(simNodes as any)
-      .force('link', d3.forceLink(simEdges as any).id((d: any) => d.id).distance(80).strength(0.8))
-      .force('charge', d3.forceManyBody().strength(-200))
-      .force('center', d3.forceCenter(width / 2, height / 2))
-      .force('collision', d3.forceCollide(35));
+      .force('link', d3.forceLink(simEdges as any).id((d: any) => d.id).distance(70).strength(0.7))
+      .force('charge', d3.forceManyBody().strength(-150))  // 减小排斥力
+      .force('center', d3.forceCenter(width / 2, height / 2).strength(0.1))  // 弱中心力
+      .force('collide', d3.forceCollide(40))  // 增大碰撞半径
+      .force('x', d3.forceX(width / 2).strength(0.05))  // 水平向心力
+      .force('y', d3.forceY(height / 2).strength(0.05))  // 垂直向心力
+      .alphaDecay(0.02)  // 加快收敛
+      .velocityDecay(0.4);  // 增加阻尼
 
     simulationRef.current = simulation;
 
@@ -250,10 +314,12 @@ const ReasoningD3Graph = React.memo(({
         .attr('x', (d: any) => (d.source.x + d.target.x) / 2)
         .attr('y', (d: any) => (d.source.y + d.target.y) / 2 - 4);
       node.attr('transform', (d: any) => `translate(${d.x},${d.y})`);
+
+      // 在模拟过程中实时更新边界（用于最终缩放）
     });
 
-    // 模拟结束后自动缩放和居中
-    simulation.on('end', () => {
+    // 辅助函数：计算并应用自动缩放
+    const applyAutoZoom = () => {
       if (!simNodes.length) return;
 
       // 计算节点边界框
@@ -267,26 +333,50 @@ const ReasoningD3Graph = React.memo(({
         }
       });
 
+      // 边界框无效时的默认值
+      if (!isFinite(minX) || !isFinite(maxX)) {
+        minX = 0; maxX = width;
+        minY = 0; maxY = height;
+      }
+
       // 添加边距
-      const padding = 50;
+      const padding = 60;
       const graphWidth = maxX - minX + padding * 2;
       const graphHeight = maxY - minY + padding * 2;
 
-      // 计算缩放比例
+      // 计算缩放比例（确保图谱适合画布）
       const scaleX = width / graphWidth;
       const scaleY = height / graphHeight;
-      const scale = Math.min(scaleX, scaleY, 1.5); // 最大不超过 1.5 倍
+      const scale = Math.min(scaleX, scaleY, 1.2); // 最大不超过 1.2 倍，避免过大
+
+      // 确保最小缩放
+      const finalScale = Math.max(scale, 0.3);
 
       // 计算平移量（使图谱居中）
       const centerX = (minX + maxX) / 2;
       const centerY = (minY + maxY) / 2;
-      const translateX = width / 2 - centerX * scale;
-      const translateY = height / 2 - centerY * scale;
+      const translateX = width / 2 - centerX * finalScale;
+      const translateY = height / 2 - centerY * finalScale;
 
       // 应用变换
       svg.transition()
-        .duration(300)
-        .call(zoom.transform as any, d3.zoomIdentity.translate(translateX, translateY).scale(scale));
+        .duration(400)
+        .ease(d3.easeQuadOut)
+        .call(zoom.transform as any, d3.zoomIdentity.translate(translateX, translateY).scale(finalScale));
+    };
+
+    // 模拟结束后自动缩放和居中
+    simulation.on('end', applyAutoZoom);
+
+    // 同时在 tick 过程中定期检查（确保即使 end 事件没触发也能缩放）
+    let tickCount = 0;
+    const maxTicks = 300;
+    simulation.on('tick.maxTicks', () => {
+      tickCount++;
+      if (tickCount >= maxTicks) {
+        simulation.stop();
+        applyAutoZoom();
+      }
     });
 
     return () => {
