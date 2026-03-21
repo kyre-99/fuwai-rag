@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Sidebar, TopNav } from '../components/Layout';
 import {
   Send,
@@ -59,6 +59,14 @@ interface GraphEdge {
   weight: number;
 }
 
+interface KeyTriple {
+  source: string;
+  relation: string;
+  relation_type?: string;  // 英文关系类型（用于边匹配）
+  target: string;
+  similarity: number;
+}
+
 interface SectionDetail {
   id: string;
   case_id: string;
@@ -74,6 +82,269 @@ interface CaseForAttachment {
   case_number: number | null;
   diseases?: string[];
 }
+
+// 推理路径图谱组件 - 关键节点高亮，辅助节点灰色
+// 定义在组件外部，确保 React.memo 生效
+const ReasoningD3Graph = React.memo(({
+  width,
+  height,
+  nodes,
+  edges,
+  keyNodeIds,
+  keyEdges,
+}: {
+  width: number;
+  height: number;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  keyNodeIds: Set<string>;
+  keyEdges?: Set<string>;
+}) => {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const simulationRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (!svgRef.current || !nodes.length) return;
+    const svg = d3.select(svgRef.current);
+
+    // 只在数据真正变化时才重新渲染
+    svg.selectAll('*').remove();
+
+    const getKeyColor = (nodeId: string) => keyNodeIds.has(nodeId) ? '#14b8a6' : '#d1d5db';
+    const getKeyTextColor = (nodeId: string) => keyNodeIds.has(nodeId) ? '#ffffff' : '#6b7280';
+    const getEdgeKey = (e: any) => `${e.source}-${e.target}-${e.relationship}`;
+    const getEdgeColor = (e: any) => (keyEdges && keyEdges.has(getEdgeKey(e))) ? '#14b8a6' : '#e5e7eb';
+    const getEdgeWidth = (e: any) => (keyEdges && keyEdges.has(getEdgeKey(e))) ? 2.5 : 1.5;
+    const getEdgeLabelColor = (e: any) => (keyEdges && keyEdges.has(getEdgeKey(e))) ? '#0d9488' : '#9ca3af';
+
+    const simNodes = nodes.map(n => ({ ...n, x: width / 2, y: height / 2 }));
+    const simEdges = edges.map(e => ({ ...e }));
+
+    if (simulationRef.current) {
+      simulationRef.current.stop();
+    }
+
+    const simulation = d3.forceSimulation(simNodes as any)
+      .force('link', d3.forceLink(simEdges as any).id((d: any) => d.id).distance(80).strength(0.8))
+      .force('charge', d3.forceManyBody().strength(-200))
+      .force('center', d3.forceCenter(width / 2, height / 2))
+      .force('collision', d3.forceCollide(35));
+
+    simulationRef.current = simulation;
+
+    const g = svg.append('g');
+
+    // 创建缩放行为
+    const zoom = d3.zoom<SVGSVGElement, unknown>()
+      .scaleExtent([0.1, 4])
+      .on('zoom', (event) => {
+        g.attr('transform', event.transform);
+      });
+
+    svg.call(zoom as any);
+
+    svg.append('defs').append('marker')
+      .attr('id', 'arrowhead-key')
+      .attr('viewBox', '0 -4 8 8')
+      .attr('refX', 18).attr('refY', 0)
+      .attr('markerWidth', 5).attr('markerHeight', 5)
+      .attr('orient', 'auto')
+      .append('path').attr('d', 'M0,-4L8,0L0,4').attr('fill', '#14b8a6');
+
+    svg.append('defs').append('marker')
+      .attr('id', 'arrowhead-normal')
+      .attr('viewBox', '0 -4 8 8')
+      .attr('refX', 18).attr('refY', 0)
+      .attr('markerWidth', 5).attr('markerHeight', 5)
+      .attr('orient', 'auto')
+      .append('path').attr('d', 'M0,-4L8,0L0,4').attr('fill', '#9ca3af');
+
+    const link = g.append('g').selectAll('line')
+      .data(simEdges)
+      .join('line')
+      .attr('stroke', (d: any) => getEdgeColor(d))
+      .attr('stroke-width', (d: any) => getEdgeWidth(d))
+      .attr('marker-end', (d: any) => (keyEdges && keyEdges.has(getEdgeKey(d))) ? 'url(#arrowhead-key)' : 'url(#arrowhead-normal)');
+
+    // 关系类型中文映射
+    const relTypeLabels: Record<string, string> = {
+      'HAS_SYMPTOM': '症状',
+      'NEEDS_CHECK': '检查',
+      'BELONGS_DEPARTMENT': '科室',
+      'HAS_DOCTOR': '医生',
+      'TREATED_BY': '治疗',
+      'LOCATED_AT': '部位',
+      'CAUSED_BY': '病因',
+      'DIAGNOSED_BY': '诊断',
+      'PREVENTED_BY': '预防',
+      'HAS_COMPLICATION': '并发症',
+      'RELATED_TO': '相关',
+      'TREATS': '治疗',
+      'DIAGNOSES': '诊断',
+      'CONTAINS': '包含',
+      'COMPLICATION_OF': '并发症',
+      'ASSOCIATED_WITH': '相关',
+    };
+
+    const edgeLabel = g.append('g').selectAll('text')
+      .data(simEdges)
+      .join('text')
+      .attr('font-size', 8)
+      .attr('fill', (d: any) => getEdgeLabelColor(d))
+      .attr('text-anchor', 'middle')
+      .attr('pointer-events', 'none')
+      .text((d: any) => relTypeLabels[d.relationship] || d.relationship);
+
+    const node = g.append('g').selectAll('g')
+      .data(simNodes)
+      .join('g')
+      .attr('cursor', 'pointer')
+      .call(d3.drag<SVGGElement, any>()
+        .on('start', (event, d) => {
+          if (!event.active) simulation.alphaTarget(0.3).restart();
+          d.fx = d.x; d.fy = d.y;
+        })
+        .on('drag', (event, d) => { d.fx = event.x; d.fy = event.y; })
+        .on('end', (event, d) => {
+          if (!event.active) simulation.alphaTarget(0);
+          d.fx = null; d.fy = null;
+        }) as any);
+
+    node.append('circle')
+      .attr('r', (d: any) => keyNodeIds.has(d.id) ? 24 : 18)
+      .attr('fill', (d: any) => getKeyColor(d.id))
+      .attr('stroke', (d: any) => keyNodeIds.has(d.id) ? '#0d9488' : '#d1d5db')
+      .attr('stroke-width', 2)
+      .attr('filter', (d: any) => keyNodeIds.has(d.id) ? 'drop-shadow(0 2px 4px rgba(20, 184, 166, 0.3))' : 'none');
+
+    node.append('text')
+      .attr('text-anchor', 'middle')
+      .attr('dy', '-2')
+      .attr('font-size', 10)
+      .attr('font-weight', 'bold')
+      .attr('fill', (d: any) => getKeyTextColor(d.id))
+      .attr('pointer-events', 'none')
+      .text((d: any) => d.name.length > 5 ? d.name.slice(0, 5) + '…' : d.name);
+
+    node.append('text')
+      .attr('text-anchor', 'middle')
+      .attr('dy', '10')
+      .attr('font-size', 7)
+      .attr('fill', (d: any) => keyNodeIds.has(d.id) ? 'rgba(255,255,255,0.7)' : '#9ca3af')
+      .attr('pointer-events', 'none')
+      .text((d: any) => {
+        const labels: Record<string, string> = {
+          'Disease': '疾病', 'Symptom': '症状', 'Check': '检查',
+          'Drug': '药物', 'Treatment': '治疗', 'Site': '部位',
+        };
+        return labels[d.entity_type] || d.entity_type;
+      });
+
+    simulation.on('tick', () => {
+      link
+        .attr('x1', (d: any) => d.source.x)
+        .attr('y1', (d: any) => d.source.y)
+        .attr('x2', (d: any) => d.target.x)
+        .attr('y2', (d: any) => d.target.y);
+      edgeLabel
+        .attr('x', (d: any) => (d.source.x + d.target.x) / 2)
+        .attr('y', (d: any) => (d.source.y + d.target.y) / 2 - 4);
+      node.attr('transform', (d: any) => `translate(${d.x},${d.y})`);
+    });
+
+    // 模拟结束后自动缩放和居中
+    simulation.on('end', () => {
+      if (!simNodes.length) return;
+
+      // 计算节点边界框
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      simNodes.forEach((n: any) => {
+        if (n.x !== undefined && n.y !== undefined) {
+          minX = Math.min(minX, n.x);
+          maxX = Math.max(maxX, n.x);
+          minY = Math.min(minY, n.y);
+          maxY = Math.max(maxY, n.y);
+        }
+      });
+
+      // 添加边距
+      const padding = 50;
+      const graphWidth = maxX - minX + padding * 2;
+      const graphHeight = maxY - minY + padding * 2;
+
+      // 计算缩放比例
+      const scaleX = width / graphWidth;
+      const scaleY = height / graphHeight;
+      const scale = Math.min(scaleX, scaleY, 1.5); // 最大不超过 1.5 倍
+
+      // 计算平移量（使图谱居中）
+      const centerX = (minX + maxX) / 2;
+      const centerY = (minY + maxY) / 2;
+      const translateX = width / 2 - centerX * scale;
+      const translateY = height / 2 - centerY * scale;
+
+      // 应用变换
+      svg.transition()
+        .duration(300)
+        .call(zoom.transform as any, d3.zoomIdentity.translate(translateX, translateY).scale(scale));
+    });
+
+    return () => {
+      simulation.stop();
+      simulationRef.current = null;
+    };
+  }, [nodes, edges, keyNodeIds, keyEdges, width, height]);
+
+  if (!nodes.length) {
+    return (
+      <div className="flex items-center justify-center w-full h-full text-on-surface-variant text-sm">
+        <div className="text-center p-4">
+          <Network size={32} className="mx-auto mb-2 text-gray-300" />
+          <p>图谱推理模式已开启</p>
+          <p>发送问题后将显示相关知识三元组</p>
+          <p className="text-xs text-gray-400 mt-2">随着对话深入，图谱将逐步累积</p>
+        </div>
+      </div>
+    );
+  }
+
+  return <svg ref={svgRef} width={width} height={height} className="w-full h-full" />;
+}, (prevProps, nextProps) => {
+  // 自定义比较函数：只有当数据真正改变时才重新渲染
+  if (prevProps.width !== nextProps.width || prevProps.height !== nextProps.height) return false;
+  if (prevProps.nodes.length !== nextProps.nodes.length) return false;
+  if (prevProps.edges.length !== nextProps.edges.length) return false;
+
+  const prevNodeIds = new Set(prevProps.nodes.map(n => n.id));
+  const nextNodeIds = new Set(nextProps.nodes.map(n => n.id));
+  if (prevNodeIds.size !== nextNodeIds.size) return false;
+  for (const id of prevNodeIds) {
+    if (!nextNodeIds.has(id)) return false;
+  }
+
+  const prevEdgeKeys = new Set(prevProps.edges.map(e => `${e.source}-${e.target}-${e.relationship}`));
+  const nextEdgeKeys = new Set(nextProps.edges.map(e => `${e.source}-${e.target}-${e.relationship}`));
+  if (prevEdgeKeys.size !== nextEdgeKeys.size) return false;
+  for (const key of prevEdgeKeys) {
+    if (!nextEdgeKeys.has(key)) return false;
+  }
+
+  // 比较 keyNodeIds
+  if (prevProps.keyNodeIds.size !== nextProps.keyNodeIds.size) return false;
+  for (const id of prevProps.keyNodeIds) {
+    if (!nextProps.keyNodeIds.has(id)) return false;
+  }
+
+  // 比较 keyEdges
+  if (prevProps.keyEdges && nextProps.keyEdges) {
+    if (prevProps.keyEdges.size !== nextProps.keyEdges.size) return false;
+    for (const key of prevProps.keyEdges) {
+      if (!nextProps.keyEdges.has(key)) return false;
+    }
+  }
+
+  return true;
+});
 
 export const ChatPage = () => {
   const [searchParams] = useSearchParams();
@@ -112,6 +383,59 @@ export const ChatPage = () => {
   const [isGraphReasoningEnabled, setIsGraphReasoningEnabled] = useState(false);
   const [showGraphReasoningTip, setShowGraphReasoningTip] = useState(false);
 
+  // 图谱推理右侧面板专用状态（与弹窗分开）
+  const [isGraphReasoningPanelOpen, setIsGraphReasoningPanelOpen] = useState(false);
+  const [hasGraphData, setHasGraphData] = useState(false); // 是否已收到图谱数据
+  const [graphPanelWidth, setGraphPanelWidth] = useState(420); // 图谱面板宽度
+  const isResizingRef = useRef(false); // 拖拽调整宽度状态
+
+  const [reasoningNodes, setReasoningNodes] = useState<GraphNode[]>([]);
+  const [reasoningEdges, setReasoningEdges] = useState<GraphEdge[]>([]);
+  const [reasoningKeyNodeIds, setReasoningKeyNodeIds] = useState<Set<string>>(new Set());
+  const [reasoningKeyEdgeIds, setReasoningKeyEdgeIds] = useState<Set<string>>(new Set());  // 关键边
+  const [keyTriples, setKeyTriples] = useState<KeyTriple[]>([]);  // 关键三元组（带相似度）
+  const [tripleCount, setTripleCount] = useState<number>(0);  // 三元组数量
+  const [thresholdUsed, setThresholdUsed] = useState<number>(0.7);  // 使用的阈值
+  const [accumulatedQuery, setAccumulatedQuery] = useState<string>('');  // 累积查询文本（用于图谱检索）
+
+  // 待处理的图谱数据（回答完成后才更新到状态，避免回答过程中图谱跳动）
+  const pendingGraphDataRef = useRef<{
+    nodes: GraphNode[];
+    edges: GraphEdge[];
+    keyNodeIds: string[];
+    keyEdgeIds: string[];
+    keyTriples: KeyTriple[];
+    tripleCount: number;
+    thresholdUsed: number;
+  } | null>(null);
+
+  // 追踪用户是否手动关闭过面板（避免每次回答后自动打开）
+  const userClosedPanelRef = useRef(false);
+
+  // 累积图谱数据的 ref（用于在异步回调中获取最新值）
+  const accumulatedDataRef = useRef<{
+    nodes: GraphNode[];
+    edges: GraphEdge[];
+    keyTriples: KeyTriple[];
+  }>({ nodes: [], edges: [], keyTriples: [] });
+
+  // 同步 accumulatedDataRef 和状态
+  useEffect(() => {
+    accumulatedDataRef.current = {
+      nodes: reasoningNodes,
+      edges: reasoningEdges,
+      keyTriples: keyTriples,
+    };
+  }, [reasoningNodes, reasoningEdges, keyTriples]);
+
+  // 使用 useMemo 缓存图谱数据，避免输入时触发重新渲染
+  const memoizedGraphData = useMemo(() => ({
+    nodes: reasoningNodes,
+    edges: reasoningEdges,
+    keyNodeIds: reasoningKeyNodeIds,
+    keyEdgeIds: reasoningKeyEdgeIds,
+  }), [reasoningNodes, reasoningEdges, reasoningKeyNodeIds, reasoningKeyEdgeIds]);
+
   // 切换知识图谱推理模式
   const toggleGraphReasoning = () => {
     const newState = !isGraphReasoningEnabled;
@@ -119,6 +443,23 @@ export const ChatPage = () => {
     if (newState) {
       setShowGraphReasoningTip(true);
       setTimeout(() => setShowGraphReasoningTip(false), 4000);
+      // 开启图谱模式时，重置手动关闭标记
+      userClosedPanelRef.current = false;
+      // 开启图谱模式时，立即打开面板（即使没有数据也显示空状态）
+      setIsGraphReasoningPanelOpen(true);
+    } else {
+      // 关闭图谱模式时，完整重置所有图谱状态
+      setIsGraphReasoningPanelOpen(false);
+      setHasGraphData(false);
+      userClosedPanelRef.current = false;
+      setReasoningNodes([]);
+      setReasoningEdges([]);
+      setReasoningKeyNodeIds(new Set());
+      setReasoningKeyEdgeIds(new Set());
+      setKeyTriples([]);
+      setTripleCount(0);
+      setAccumulatedQuery('');  // 重置累积查询文本
+      pendingGraphDataRef.current = null;
     }
   };
 
@@ -170,10 +511,18 @@ export const ChatPage = () => {
 
     const userMsg = input;
     setInput('');
+
+    // 图谱模式下：更新累积查询文本（拼接历史问题用于更全面的三元组检索）
+    let newAccumulatedQuery = accumulatedQuery;
+    if (isGraphReasoningEnabled) {
+      newAccumulatedQuery = accumulatedQuery ? `${accumulatedQuery}；${userMsg}` : userMsg;
+      setAccumulatedQuery(newAccumulatedQuery);
+    }
+
     const newMessages: Message[] = [...messages, { role: 'user', content: userMsg, timestamp: Date.now() }];
     setMessages(newMessages);
     setIsLoading(true);
-    setLoadingStep(selectedCases.length > 0 ? '正在加载指定病例...' : '正在检索相关病例...');
+    setLoadingStep(isGraphReasoningEnabled ? '正在检索知识图谱...' : (selectedCases.length > 0 ? '正在加载指定病例...' : '正在检索相关病例...'));
 
     try {
       // Simulate loading steps for better UX
@@ -184,6 +533,17 @@ export const ChatPage = () => {
         content: string;
         sources: Source[];
         entities_mentioned: string[];
+        graph_data?: {
+          nodes: GraphNode[];
+          edges: GraphEdge[];
+          extracted_entities: string[];
+          key_node_ids: string[];
+          key_edge_ids?: string[];
+          used_triples: {source: string; relation: string; target: string}[];
+        };
+        key_triples?: KeyTriple[];
+        triple_count?: number;
+        threshold_used?: number;
       }>('/chat/message', {
         method: 'POST',
         body: JSON.stringify({
@@ -191,6 +551,8 @@ export const ChatPage = () => {
           message: userMsg,
           history: [],
           case_ids: selectedCases.map(c => c.id),
+          graph_mode: isGraphReasoningEnabled,
+          accumulated_query: isGraphReasoningEnabled ? newAccumulatedQuery : null,  // 发送累积查询文本
         }),
       });
 
@@ -209,8 +571,109 @@ export const ChatPage = () => {
         navigate(`/chat?id=${response.session_id}`, { replace: true });
       }
 
-      // Fetch subgraph for mentioned entities — always open graph modal
-      if (response.entities_mentioned && response.entities_mentioned.length > 0) {
+      // Handle graph data response
+      console.log('[Debug] isGraphReasoningEnabled:', isGraphReasoningEnabled, 'has graph_data:', !!response.graph_data, 'has key_triples:', !!response.key_triples?.length);
+
+      // 图谱推理模式：存储图谱数据到 pending，等回答完成后再更新状态
+      // 统一使用实体名称作为节点 ID，确保格式一致
+      if (isGraphReasoningEnabled) {
+        console.log('[GraphReasoning] Received key_triples:', response.key_triples?.length || 0);
+
+        // 如果有 key_triples，直接使用它们构建图谱数据
+        if (response.key_triples && response.key_triples.length > 0) {
+          // 从 key_triples 构建节点和边
+          // 统一使用实体名称作为节点 ID（不使用 UUID 或 entity- 前缀）
+          const nodeMap = new Map<string, { id: string; name: string; entity_type: string; mention_count: number }>();
+          const edges: GraphEdge[] = [];
+          const keyNodeIds: string[] = [];
+          const keyEdgeIds: string[] = [];
+
+          for (const triple of response.key_triples) {
+            // 添加源节点 - 使用名称作为 ID
+            if (!nodeMap.has(triple.source)) {
+              nodeMap.set(triple.source, {
+                id: triple.source,  // 直接使用名称作为 ID
+                name: triple.source,
+                entity_type: 'Entity',
+                mention_count: 1,
+              });
+            }
+            // 添加目标节点 - 使用名称作为 ID
+            if (!nodeMap.has(triple.target)) {
+              nodeMap.set(triple.target, {
+                id: triple.target,  // 直接使用名称作为 ID
+                name: triple.target,
+                entity_type: 'Entity',
+                mention_count: 1,
+              });
+            }
+
+            // 添加边 - source/target 直接使用名称
+            edges.push({
+              source: triple.source,
+              target: triple.target,
+              relationship: triple.relation_type || triple.relation,  // 优先使用英文关系类型
+              weight: triple.similarity,
+            });
+
+            // 记录关键节点和边
+            keyNodeIds.push(triple.source, triple.target);
+            // 使用英文关系类型构建边的 key，与后端 edges 格式一致
+            const relType = (triple as any).relation_type || triple.relation;
+            keyEdgeIds.push(`${triple.source}-${triple.target}-${relType}`);
+          }
+
+          pendingGraphDataRef.current = {
+            nodes: Array.from(nodeMap.values()),
+            edges: edges,
+            keyNodeIds: [...new Set(keyNodeIds)],
+            keyEdgeIds: keyEdgeIds,
+            keyTriples: response.key_triples,
+            tripleCount: response.triple_count || response.key_triples.length,
+            thresholdUsed: response.threshold_used || 0.7,
+          };
+          console.log('[GraphReasoning] Built graph data from key_triples:', nodeMap.size, 'nodes,', edges.length, 'edges');
+        } else if (response.graph_data && response.graph_data.nodes.length > 0) {
+          // 回退：使用后端返回的 graph_data，但统一节点 ID 格式
+          console.log('[GraphReasoning] Using graph_data from backend:', response.graph_data.nodes.length, 'nodes');
+
+          // 转换：使用节点名称作为 ID
+          const nodeIdToName = new Map<string, string>();
+          const nodes: GraphNode[] = response.graph_data.nodes.map(n => {
+            nodeIdToName.set(n.id, n.name);
+            return {
+              id: n.name,  // 使用名称作为 ID
+              name: n.name,
+              entity_type: n.entity_type,
+              mention_count: n.mention_count,
+            };
+          });
+
+          // 转换边的 source/target
+          const edges: GraphEdge[] = response.graph_data.edges.map(e => ({
+            source: nodeIdToName.get(e.source) || e.source,
+            target: nodeIdToName.get(e.target) || e.target,
+            relationship: e.relationship,
+            weight: e.weight,
+          }));
+
+          // 转换 key_node_ids
+          const keyNodeIds = (response.graph_data.key_node_ids || [])
+            .map(id => nodeIdToName.get(id) || id);
+
+          pendingGraphDataRef.current = {
+            nodes: nodes,
+            edges: edges,
+            keyNodeIds: keyNodeIds,
+            keyEdgeIds: response.graph_data.key_edge_ids || [],
+            keyTriples: response.key_triples || [],
+            tripleCount: response.triple_count || (response.key_triples?.length || 0),
+            thresholdUsed: response.threshold_used || 0.7,
+          };
+        }
+      } else if (response.entities_mentioned && response.entities_mentioned.length > 0) {
+        // Default mode (non-graph): fetch subgraph for modal (entity highlighting view)
+        // 注意：图谱推理模式下不执行此分支
         const entityNames = response.entities_mentioned.slice(0, 5).join(',');
         console.log('[Graph] Fetching subgraph for entities:', entityNames);
         setIsGraphLoading(true);
@@ -221,8 +684,6 @@ export const ChatPage = () => {
           setGraphNodes(graph.nodes);
           setGraphEdges(graph.edges);
           if (graph.nodes.length > 0) {
-            // Only mark the center node as expanded - 1-hop neighbors are NOT expanded yet
-            // They can be expanded by clicking them, then collapsed
             setExpandedNodeIds(new Set([graph.nodes[0].id]));
             setSelectedEntity(graph.nodes[0].name);
             setGraphCenter(graph.nodes[0].name);
@@ -244,6 +705,63 @@ export const ChatPage = () => {
     } finally {
       setIsLoading(false);
       setLoadingStep('');
+
+      // 回答完成后，更新图谱数据（累积模式：新数据叠加到现有数据上）
+      if (pendingGraphDataRef.current) {
+        const data = pendingGraphDataRef.current;
+
+        // 使用 ref 获取最新的累积数据（避免闭包问题）
+        const currentData = accumulatedDataRef.current;
+
+        // 累积节点（去重）
+        const existingNodeIds = new Set(currentData.nodes.map(n => n.id));
+        const newNodes = data.nodes.filter(n => !existingNodeIds.has(n.id));
+        const allNodes = [...currentData.nodes, ...newNodes];
+
+        // 累积边（去重）
+        // 注意：边可能被 D3 修改过（source/target 从字符串变成对象），需要安全处理
+        const getEdgeKey = (e: GraphEdge) => {
+          const src = typeof e.source === 'string' ? e.source : (e.source as any).id;
+          const tgt = typeof e.target === 'string' ? e.target : (e.target as any).id;
+          return `${src}-${tgt}-${e.relationship}`;
+        };
+        const existingEdgeKeys = new Set(currentData.edges.map(getEdgeKey));
+        const newEdges = data.edges.filter(e => !existingEdgeKeys.has(getEdgeKey(e)));
+
+        // 重新构建所有边，确保 source/target 都是字符串 ID
+        const allEdges = currentData.edges.map(e => ({
+          source: typeof e.source === 'string' ? e.source : (e.source as any).id,
+          target: typeof e.target === 'string' ? e.target : (e.target as any).id,
+          relationship: e.relationship,
+          weight: e.weight,
+        })).concat(newEdges);
+
+        // 本次查询的关键节点和边（高亮显示）
+        const currentKeyNodeIds = new Set(data.keyNodeIds);
+        const currentKeyEdgeIds = new Set(data.keyEdgeIds);
+
+        // 累积三元组（去重，最新的在最前面）
+        const existingTripleKeys = new Set(currentData.keyTriples.map(t => `${t.source}-${t.relation}-${t.target}`));
+        const newTriples = data.keyTriples.filter(t => !existingTripleKeys.has(`${t.source}-${t.relation}-${t.target}`));
+        const allTriples = [...newTriples, ...currentData.keyTriples];
+
+        // 更新状态
+        setReasoningNodes(allNodes);
+        setReasoningEdges(allEdges);
+        setReasoningKeyNodeIds(currentKeyNodeIds); // 本次查询的关键节点高亮
+        setReasoningKeyEdgeIds(currentKeyEdgeIds); // 本次查询的关键边高亮
+        setKeyTriples(allTriples);
+        setTripleCount(allTriples.length);
+        setThresholdUsed(data.thresholdUsed);
+        pendingGraphDataRef.current = null;
+
+        // 标记已收到图谱数据
+        if (!hasGraphData) {
+          setHasGraphData(true);
+        }
+
+        console.log('[GraphReasoning] Accumulated data:', allNodes.length, 'nodes,', allEdges.length, 'edges,', allTriples.length, 'triples');
+      }
     }
   };
 
@@ -642,17 +1160,71 @@ export const ChatPage = () => {
 
       const centerNode = graphNodes.find(n => n.name === graphCenter) || graphNodes.find(n => n.name === selectedEntity) || graphNodes[0];
 
-      // Entity type color map
+      // Entity type color map - updated for new knowledge graph
       const typeColors: Record<string, string> = {
-        'Disease': '#ef4444',
-        'Symptom': '#f97316',
+        'Disease': '#ef4444',        // 红色 - 疾病
+        'Symptom': '#f97316',        // 橙色 - 症状
+        'Check': '#0e9f6e',          // 绿色 - 检查
+        'Department': '#06b6d4',     // 青色 - 科室
+        'Doctor': '#8b5cf6',         // 紫色 - 医生
+        'Treatment': '#1a56db',      // 蓝色 - 治疗
+        'Drug': '#a855f7',           // 紫红色 - 药物
+        'Site': '#ec4899',           // 粉色 - 发病部位
+        'Cause': '#d97706',          // 黄色 - 病因
+        'Diagnosis': '#14b8a6',      // 青绿色 - 诊断
+        'Prevention': '#22c55e',     // 绿色 - 预防
+        'Complication': '#dc2626',   // 深红色 - 并发症
+        'RelatedDisease': '#f43f5e', // 玫红色 - 相关疾病
+        'Taboo': '#be123c',          // 深玫红 - 禁忌
+        'RiskFactor': '#fbbf24',     // 金色 - 危险因素
+        'Pathogenesis': '#7c3aed',   // 紫色 - 发病机制
+        // Legacy types for backwards compatibility
         'Medication': '#8b5cf6',
-        'Treatment': '#1a56db',
         'Diagnostic_Test': '#0e9f6e',
         'Risk_Factor': '#d97706',
         'Procedure': '#06b6d4',
       };
       const getTypeColor = (entityType: string) => typeColors[entityType] || '#94a3b8';
+
+      // Relationship type Chinese labels
+      const relTypeLabels: Record<string, string> = {
+        'HAS_SYMPTOM': '症状',
+        'NEEDS_CHECK': '检查',
+        'BELONGS_DEPARTMENT': '科室',
+        'HAS_DOCTOR': '医生',
+        'TREATED_BY': '治疗',
+        'LOCATED_AT': '部位',
+        'CAUSED_BY': '病因',
+        'DIAGNOSED_BY': '诊断',
+        'PREVENTED_BY': '预防',
+        'HAS_COMPLICATION': '并发症',
+        'RELATED_TO': '相关',
+        'HAS_TABOO': '禁忌',
+        'HAS_RISK_FACTOR': '危险因素',
+        'HAS_PATHOGENESIS': '发病机制',
+      };
+      const getRelLabel = (relType: string) => relTypeLabels[relType] || relType;
+
+      // Entity type Chinese labels
+      const entityTypeLabels: Record<string, string> = {
+        'Disease': '疾病',
+        'Symptom': '症状',
+        'Check': '检查',
+        'Department': '科室',
+        'Doctor': '医生',
+        'Treatment': '治疗',
+        'Drug': '药物',
+        'Site': '部位',
+        'Cause': '病因',
+        'Diagnosis': '诊断',
+        'Prevention': '预防',
+        'Complication': '并发症',
+        'RelatedDisease': '相关疾病',
+        'Taboo': '禁忌',
+        'RiskFactor': '危险因素',
+        'Pathogenesis': '发病机制',
+      };
+      const getEntityTypeLabel = (entityType: string) => entityTypeLabels[entityType] || entityType;
 
       const simNodes = graphNodes.map(n => ({ ...n, x: width / 2, y: height / 2 }));
       const simEdges = graphEdges.map(e => ({ ...e }));
@@ -692,7 +1264,7 @@ export const ChatPage = () => {
         .attr('fill', '#64748b')
         .attr('text-anchor', 'middle')
         .attr('pointer-events', 'none')
-        .text((d: any) => d.relationship);
+        .text((d: any) => getRelLabel(d.relationship));
 
       const node = g.append('g').selectAll('g')
         .data(simNodes)
@@ -735,7 +1307,7 @@ export const ChatPage = () => {
         .attr('font-size', 8)
         .attr('fill', (d: any) => d.id === centerNode.id ? 'rgba(255,255,255,0.75)' : '#94a3b8')
         .attr('pointer-events', 'none')
-        .text((d: any) => d.entity_type);
+        .text((d: any) => getEntityTypeLabel(d.entity_type));
 
       simulation.on('tick', () => {
         link
@@ -784,8 +1356,10 @@ export const ChatPage = () => {
         <TopNav />
 
         <div className="flex-1 flex overflow-hidden">
-          {/* Main Chat Area */}
-          <main className="flex-1 flex flex-col relative overflow-hidden">
+          {/* Main Chat Area - shrinks when reasoning panel is open */}
+          <main className="flex-1 flex flex-col relative overflow-hidden transition-all duration-300"
+            style={{ marginRight: isGraphReasoningPanelOpen ? graphPanelWidth : 0 }}
+          >
             <div ref={scrollRef} className="flex-1 overflow-y-auto px-8 lg:px-12 py-10 space-y-10">
               <AnimatePresence initial={false}>
                 {messages.map((msg, idx) => (
@@ -1166,36 +1740,40 @@ export const ChatPage = () => {
             )}
           </AnimatePresence>
 
-          {/* Graph Modal */}
+          {/* Graph Modal - 弹窗形式，用于查看高亮实体的图谱 */}
           <AnimatePresence>
             {isGraphModalOpen && (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="fixed inset-0 z-[100] flex items-center justify-center p-8 bg-surface/90 backdrop-blur-xl"
+                className="fixed inset-0 z-[100] flex items-center justify-center p-8 bg-black/50"
+                onClick={() => setIsGraphModalOpen(false)}
               >
-                <div className="absolute top-8 right-8">
-                  <button
-                    onClick={() => setIsGraphModalOpen(false)}
-                    className="h-12 w-12 bg-white rounded-full shadow-lg flex items-center justify-center text-on-surface hover:scale-110 transition-transform"
-                  >
-                    <X size={24} />
-                  </button>
-                </div>
-
-                <div className="w-full h-full max-w-6xl bg-white rounded-[40px] shadow-2xl border border-outline-variant/10 overflow-hidden flex flex-col">
-                  <div className="p-8 border-b border-outline-variant/10 flex items-center justify-between">
+                <motion.div
+                  initial={{ scale: 0.95, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.95, opacity: 0 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full h-full max-w-5xl bg-white rounded-3xl shadow-2xl border border-outline-variant/10 overflow-hidden flex flex-col"
+                >
+                  <div className="p-6 border-b border-outline-variant/10 flex items-center justify-between">
                     <div>
-                      <h2 className="text-2xl font-bold text-primary font-headline">临床知识图谱</h2>
-                      <p className="text-sm text-on-surface-variant">交互式医学实体关系映射</p>
+                      <h2 className="text-xl font-bold text-primary font-headline">知识图谱</h2>
+                      <p className="text-sm text-on-surface-variant">点击实体展开邻居节点</p>
                     </div>
-                    <div className="flex gap-4 items-center">
+                    <div className="flex gap-3 items-center">
                       <button
                         onClick={() => { setGraphNodes([]); setGraphEdges([]); setExpandedNodeIds(new Set()); setSelectedEntity(null); setGraphCenter(null); }}
                         className="px-4 py-1.5 rounded-lg text-xs font-bold bg-surface-container text-on-surface-variant hover:text-error transition-all"
                       >
                         重置图谱
+                      </button>
+                      <button
+                        onClick={() => setIsGraphModalOpen(false)}
+                        className="p-2 hover:bg-surface-container-high rounded-lg transition-colors"
+                      >
+                        <X size={20} className="text-on-surface-variant" />
                       </button>
                     </div>
                   </div>
@@ -1204,40 +1782,173 @@ export const ChatPage = () => {
                     <GraphView isLarge={true} />
                   </div>
 
-                  <div className="p-6 bg-surface-container-low border-t border-outline-variant/10">
-                    <div className="max-w-4xl mx-auto flex gap-12 items-start">
+                  <div className="p-4 bg-surface-container-low border-t border-outline-variant/10">
+                    <div className="flex gap-8 items-start">
                       <div className="flex-1">
-                        <h3 className="text-xl font-bold text-primary mb-1">{selectedEntity || '选择一个实体'}</h3>
+                        <h3 className="text-lg font-bold text-primary">{selectedEntity || '选择一个实体'}</h3>
                         {selectedNode && (
                           <p className="text-on-surface-variant text-sm">
-                            类型: {selectedNode.entity_type} · 出现次数: {selectedNode.mention_count} · 关联节点: {graphEdges.filter(e => e.source === selectedNode.id || e.target === selectedNode.id).length}
+                            类型: {(() => {
+                              const labels: Record<string, string> = {
+                                'Disease': '疾病', 'Symptom': '症状', 'Check': '检查',
+                                'Department': '科室', 'Doctor': '医生', 'Treatment': '治疗',
+                                'Drug': '药物', 'Site': '部位', 'Cause': '病因',
+                                'Diagnosis': '诊断', 'Prevention': '预防', 'Complication': '并发症',
+                              };
+                              return labels[selectedNode.entity_type] || selectedNode.entity_type;
+                            })()} · 关联节点: {graphEdges.filter(e => e.source === selectedNode.id || e.target === selectedNode.id).length}
                           </p>
                         )}
                       </div>
-                      <div className="flex flex-wrap gap-x-4 gap-y-2">
+                      <div className="flex flex-wrap gap-x-3 gap-y-1">
                         {[
                           { type: '疾病', color: '#ef4444' },
                           { type: '症状', color: '#f97316' },
+                          { type: '检查', color: '#0e9f6e' },
                           { type: '药物', color: '#8b5cf6' },
                           { type: '治疗', color: '#1a56db' },
-                          { type: '检查', color: '#0e9f6e' },
-                          { type: '危险因素', color: '#d97706' },
-                          { type: '手术', color: '#06b6d4' },
                         ].map(({ type, color }) => (
-                          <span key={type} className="flex items-center gap-1.5 text-xs text-on-surface-variant">
-                            <span className="w-3 h-3 rounded-full inline-block flex-shrink-0" style={{ backgroundColor: color }} />
+                          <span key={type} className="flex items-center gap-1 text-xs text-on-surface-variant">
+                            <span className="w-2.5 h-2.5 rounded-full inline-block flex-shrink-0" style={{ backgroundColor: color }} />
                             {type}
                           </span>
                         ))}
-                        <span className="flex items-center gap-1.5 text-xs text-on-surface-variant ml-2 pl-2 border-l border-outline-variant/30">
-                          <span className="w-3 h-3 rounded-full border-2 border-dashed border-gray-400 inline-block flex-shrink-0" />
-                          可展开
-                        </span>
-                        <span className="flex items-center gap-1.5 text-xs text-on-surface-variant ml-2 pl-2 border-l border-outline-variant/30">
-                          <span className="w-3 h-3 rounded-full border-2 border-solid border-gray-400 inline-block flex-shrink-0" />
-                          可收起
-                        </span>
                       </div>
+                    </div>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Graph Reasoning Panel - 右侧面板，显示推理路径 */}
+          <AnimatePresence>
+            {isGraphReasoningPanelOpen && (
+              <motion.div
+                key="reasoning-panel"
+                initial={{ x: '100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: '100%' }}
+                transition={{ type: 'spring', damping: 25, stiffness: 200 }}
+                className="fixed right-0 top-0 bottom-0 bg-white shadow-2xl border-l border-outline-variant/10 z-[100] flex flex-col"
+                style={{ width: graphPanelWidth }}
+              >
+                {/* 拖拽调整宽度的手柄 - 整条左边线都可拖动 */}
+                <div
+                  className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize group z-10"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    isResizingRef.current = true;
+                    const startX = e.clientX;
+                    const startWidth = graphPanelWidth;
+
+                    const handleMouseMove = (moveEvent: MouseEvent) => {
+                      if (!isResizingRef.current) return;
+                      const diff = startX - moveEvent.clientX;
+                      const newWidth = Math.max(320, Math.min(800, startWidth + diff));
+                      setGraphPanelWidth(newWidth);
+                    };
+
+                    const handleMouseUp = () => {
+                      isResizingRef.current = false;
+                      document.removeEventListener('mousemove', handleMouseMove);
+                      document.removeEventListener('mouseup', handleMouseUp);
+                    };
+
+                    document.addEventListener('mousemove', handleMouseMove);
+                    document.addEventListener('mouseup', handleMouseUp);
+                  }}
+                >
+                  {/* 拖拽指示条 */}
+                  <div className="absolute left-0.5 top-0 bottom-0 w-0.5 bg-transparent group-hover:bg-secondary/40 transition-colors" />
+                </div>
+
+                {/* Header */}
+                <div className="p-4 border-b border-outline-variant/10 flex items-center justify-between bg-gradient-to-r from-secondary/5 to-primary/5">
+                  <div className="flex items-center gap-3">
+                    <div className="h-8 w-8 bg-secondary rounded-lg flex items-center justify-center text-white">
+                      <Network size={16} />
+                    </div>
+                    <div>
+                      <h2 className="text-lg font-bold text-secondary">图谱推理</h2>
+                      <p className="text-xs text-on-surface-variant">推理路径可视化</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setIsGraphReasoningPanelOpen(false);
+                      userClosedPanelRef.current = true;  // 标记用户手动关闭
+                      // 不再调用 setIsGraphReasoningEnabled(false)
+                      // 不再清空图谱数据，保留图谱供下次查看
+                    }}
+                    className="p-2 hover:bg-surface-container-high rounded-lg transition-colors"
+                  >
+                    <X size={20} className="text-on-surface-variant" />
+                  </button>
+                </div>
+
+                {/* Reasoning Graph Visualization */}
+                <div className="flex-1 relative overflow-hidden">
+                  <ReasoningD3Graph
+                    width={graphPanelWidth - 20}
+                    height={300}
+                    nodes={memoizedGraphData.nodes}
+                    edges={memoizedGraphData.edges}
+                    keyNodeIds={memoizedGraphData.keyNodeIds}
+                    keyEdges={memoizedGraphData.keyEdgeIds}
+                  />
+                </div>
+
+                {/* Key Triples - with similarity scores */}
+                <div className="p-4 bg-surface-container-low border-t border-outline-variant/10">
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-sm font-bold text-secondary">关键三元组</h3>
+                    {tripleCount > 0 && (
+                      <span className="text-xs text-on-surface-variant">
+                        共 {tripleCount} 条 · 阈值 {thresholdUsed.toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+                  {keyTriples.length > 0 ? (
+                    <div className="space-y-2 max-h-48 overflow-y-auto">
+                      {keyTriples.map((triple, i) => (
+                        <div key={i} className="flex items-center gap-2 text-xs bg-white rounded-lg p-2 border border-outline-variant/10">
+                          <span className="font-medium text-primary">{triple.source}</span>
+                          <span className="text-gray-400 shrink-0">--[{triple.relation}]--&gt;</span>
+                          <span className="font-medium text-primary">{triple.target}</span>
+                          <span className="ml-auto px-1.5 py-0.5 bg-secondary/10 text-secondary rounded text-[10px] font-bold shrink-0">
+                            {(triple.similarity * 100).toFixed(0)}%
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-on-surface-variant/60">
+                      发送问题后，AI 将基于知识图谱语义检索相关知识三元组
+                    </p>
+                  )}
+
+                  {/* Similarity threshold explanation */}
+                  {keyTriples.length > 0 && (
+                    <div className="mt-3 pt-3 border-t border-outline-variant/10">
+                      <p className="text-xs text-on-surface-variant">
+                        <span className="font-medium">相似度说明：</span>
+                        数值表示三元组与问题的语义相关程度。相似度 ≥ {thresholdUsed.toFixed(2)} 的三元组被用于回答。
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Legend */}
+                  <div className="mt-3 pt-3 border-t border-outline-variant/10">
+                    <div className="flex flex-wrap gap-x-3 gap-y-1">
+                      <span className="flex items-center gap-1 text-xs text-on-surface-variant">
+                        <span className="w-3 h-3 rounded-full bg-secondary inline-block flex-shrink-0" />
+                        关键节点
+                      </span>
+                      <span className="flex items-center gap-1 text-xs text-on-surface-variant">
+                        <span className="w-3 h-3 rounded-full bg-gray-300 inline-block flex-shrink-0" />
+                        辅助节点
+                      </span>
                     </div>
                   </div>
                 </div>

@@ -9,7 +9,7 @@ from ..models.user import User
 from ..models.chat import ChatSession, ChatMessage
 from ..models.user_config import UserApiConfig
 from ..schemas.chat import ChatMessageRequest, RenameChatSession
-from ..services.rag_service import handle_chat_message
+from ..services.rag_service import handle_chat_message, handle_graph_reasoning
 
 router = APIRouter()
 
@@ -21,6 +21,7 @@ def get_user_api_config(user_config: UserApiConfig | None) -> dict:
         "llm_api_base": user_config.llm_api_base if user_config and user_config.llm_api_base else settings.OPENAI_BASE_URL,
         "llm_model": user_config.llm_model if user_config and user_config.llm_model else settings.OPENAI_MODEL,
         "embedding_model": user_config.embedding_model if user_config and user_config.embedding_model else settings.EMBEDDING_MODEL,
+        "triple_similarity_threshold": user_config.triple_similarity_threshold if user_config and user_config.triple_similarity_threshold else 0.7,
     }
 
 
@@ -34,6 +35,22 @@ def send_message(
     user_config = db.query(UserApiConfig).filter(UserApiConfig.user_id == current_user.id).first()
     api_config = get_user_api_config(user_config)
 
+    # Check if graph reasoning mode is enabled
+    if req.graph_mode:
+        # Use request threshold if provided, otherwise use user config default
+        threshold = req.triple_similarity_threshold or api_config.get("triple_similarity_threshold", 0.7)
+        return handle_graph_reasoning(
+            db=db,
+            user_id=str(current_user.id),
+            message=req.message,
+            session_id=str(req.session_id) if req.session_id else None,
+            hops=req.graph_hops,
+            api_config=api_config,
+            similarity_threshold=threshold,
+            accumulated_query=req.accumulated_query,  # 累积查询文本
+        )
+
+    # Default: case retrieval mode
     return handle_chat_message(
         db=db,
         user_id=str(current_user.id),

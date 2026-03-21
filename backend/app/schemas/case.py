@@ -26,6 +26,7 @@ class UserApiConfigBase(BaseModel):
     llm_api_base: Optional[str] = "https://api.openai.com/v1"
     llm_model: Optional[str] = "gpt-4o-mini"
     embedding_model: Optional[str] = "text-embedding-3-small"
+    triple_similarity_threshold: Optional[float] = 0.7  # 三元组相似度阈值 (0.5-0.9)
 
 
 class UserApiConfigUpdate(UserApiConfigBase):
@@ -33,10 +34,10 @@ class UserApiConfigUpdate(UserApiConfigBase):
 
 
 class UserApiConfigOut(UserApiConfigBase):
-    id: UUID4
+    id: Optional[UUID4] = None
     user_id: UUID4
-    created_at: datetime
-    updated_at: datetime
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
 
     # Masked API keys for display
     mineru_api_key_masked: Optional[str] = None

@@ -6,12 +6,11 @@ import { ChatPage } from './pages/ChatPage';
 import { KnowledgeBasePage } from './pages/KnowledgeBasePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { HistoryPage } from './pages/HistoryPage';
-import { useLocation } from 'react-router-dom';
 import { isAuthenticated } from './services/auth';
 
 const ChatPageWrapper = () => {
-  const location = useLocation();
-  return <ChatPage key={location.key} />;
+  // 移除 key={location.key}，避免 URL 变化时组件重新挂载导致状态丢失
+  return <ChatPage />;
 };
 
 const ProtectedRoute = ({ element }: { element: React.ReactElement }) => {

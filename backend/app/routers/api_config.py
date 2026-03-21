@@ -67,6 +67,7 @@ def get_api_config(
         llm_api_base=user_config.llm_api_base if user_config and user_config.llm_api_base else settings.OPENAI_BASE_URL,
         llm_model=user_config.llm_model if user_config and user_config.llm_model else settings.OPENAI_MODEL,
         embedding_model=user_config.embedding_model if user_config and user_config.embedding_model else settings.EMBEDDING_MODEL,
+        triple_similarity_threshold=user_config.triple_similarity_threshold if user_config and user_config.triple_similarity_threshold else 0.7,
         created_at=user_config.created_at if user_config else None,
         updated_at=user_config.updated_at if user_config else None,
         # Masked display
@@ -100,6 +101,9 @@ def update_api_config(
         user_config.llm_model = data.llm_model if data.llm_model.strip() else None
     if data.embedding_model is not None:
         user_config.embedding_model = data.embedding_model if data.embedding_model.strip() else None
+    if data.triple_similarity_threshold is not None:
+        # Clamp to valid range
+        user_config.triple_similarity_threshold = max(0.5, min(0.9, data.triple_similarity_threshold))
 
     db.commit()
     db.refresh(user_config)
@@ -116,6 +120,7 @@ def update_api_config(
         llm_api_base=user_config.llm_api_base or settings.OPENAI_BASE_URL,
         llm_model=user_config.llm_model or settings.OPENAI_MODEL,
         embedding_model=user_config.embedding_model or settings.EMBEDDING_MODEL,
+        triple_similarity_threshold=user_config.triple_similarity_threshold or 0.7,
         created_at=user_config.created_at,
         updated_at=user_config.updated_at,
         mineru_api_key_masked="****（使用系统默认）" if using_system_mineru else mask_api_key(user_config.mineru_api_key),

@@ -1,9 +1,18 @@
 import uuid
-from sqlalchemy import Column, String, Integer, Text, ForeignKey, Float, UniqueConstraint
+from datetime import datetime
+from sqlalchemy import Column, String, Integer, Text, ForeignKey, Float, UniqueConstraint, DateTime
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from ..database import Base
+
+# Try to import pgvector, but make it optional
+try:
+    from pgvector.sqlalchemy import Vector
+    HAS_PGVECTOR = True
+except ImportError:
+    HAS_PGVECTOR = False
+    Vector = None
 
 
 class GraphEntity(Base):
@@ -31,6 +40,10 @@ class GraphRelationship(Base):
     rel_type = Column(String(50), nullable=False)
     weight = Column(Float, default=1.0)
     evidence_text = Column(Text, nullable=True)
+
+    # 向量嵌入字段 - 用于语义相似度检索
+    embedding = Column(Vector(1536), nullable=True) if HAS_PGVECTOR else None
+    embedding_generated_at = Column(DateTime, nullable=True)
 
     source = relationship("GraphEntity", foreign_keys="[GraphRelationship.source_id]", back_populates="source_relationships")
     target = relationship("GraphEntity", foreign_keys="[GraphRelationship.target_id]", back_populates="target_relationships")

@@ -123,3 +123,5 @@ Base URL: `http://localhost:8000/api/v1/`
 - **Graph expansion**: `expandedNodeIds` tracks which nodes have been expanded; clicking expands/collapses neighbors
 - **Entity highlighting**: `msg.entities` from backend, regex match in `renderMessageContent()`
 - **Route ordering in FastAPI**: `/sections/{id}` must come before `/{case_id}` to avoid route conflicts
+
+使用python3

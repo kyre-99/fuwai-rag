@@ -1,10 +1,84 @@
 from typing import Optional, List, Tuple
 from uuid import UUID
+from datetime import datetime
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 from ..models.knowledge_graph import GraphEntity, GraphRelationship
 from ..schemas.graph import GraphNode, GraphEdge, SubgraphOut
+
+
+def search_similar_triples(
+    query_embedding: List[float],
+    db: Session,
+    threshold: float = 0.7,
+    top_k: int = 20,
+) -> List[Tuple[GraphRelationship, GraphEntity, GraphEntity, float]]:
+    """
+    Search for similar triples using vector similarity.
+
+    Args:
+        query_embedding: Query embedding vector
+        db: Database session
+        threshold: Similarity threshold (0-1). Only return triples with similarity >= threshold
+        top_k: Maximum number of results to return
+
+    Returns:
+        List of (GraphRelationship, source_entity, target_entity, similarity) tuples
+    """
+    if not query_embedding:
+        return []
+
+    # Convert embedding to string format for SQL
+    embedding_str = "[" + ",".join(str(x) for x in query_embedding) + "]"
+
+    # Use cosine distance operator (<=>) and convert to similarity (1 - distance)
+    # Note: We embed the vector literal directly because pgvector requires specific syntax
+    sql = text(f"""
+        SELECT
+            r.id, r.source_id, r.target_id, r.rel_type, r.weight, r.evidence_text,
+            1 - (r.embedding <=> '{embedding_str}'::vector) as similarity
+        FROM graph_relationships r
+        WHERE r.embedding IS NOT NULL
+          AND 1 - (r.embedding <=> '{embedding_str}'::vector) >= {threshold}
+        ORDER BY r.embedding <=> '{embedding_str}'::vector
+        LIMIT {top_k}
+    """)
+
+    try:
+        result = db.execute(sql)
+        rows = result.fetchall()
+    except Exception as e:
+        print(f"[search_similar_triples] SQL error: {e}")
+        return []
+
+    # Build results with entity lookups
+    triples = []
+    entity_cache = {}
+
+    for row in rows:
+        rel_id = row[0]
+        source_id = row[1]
+        target_id = row[2]
+        similarity = row[6]
+
+        # Get source entity
+        if source_id not in entity_cache:
+            entity_cache[source_id] = db.query(GraphEntity).filter(GraphEntity.id == source_id).first()
+        source = entity_cache.get(source_id)
+
+        # Get target entity
+        if target_id not in entity_cache:
+            entity_cache[target_id] = db.query(GraphEntity).filter(GraphEntity.id == target_id).first()
+        target = entity_cache.get(target_id)
+
+        if source and target:
+            # Get the relationship object
+            rel = db.query(GraphRelationship).filter(GraphRelationship.id == rel_id).first()
+            if rel:
+                triples.append((rel, source, target, similarity))
+
+    return triples
 
 
 def list_entities(

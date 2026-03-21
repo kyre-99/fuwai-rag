@@ -11,6 +11,7 @@ import {
   AlertCircle,
   Check,
   Layers,
+  Network,
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { getStoredUser } from '../services/auth';
@@ -31,6 +32,7 @@ interface ApiConfigResponse {
   llm_api_base: string;
   llm_model: string;
   embedding_model: string;
+  triple_similarity_threshold: number;
   mineru_api_key_masked: string | null;
   llm_api_key_masked: string | null;
 }
@@ -50,6 +52,7 @@ export const SettingsPage = () => {
   const [llmApiBase, setLlmApiBase] = useState('https://api.openai.com/v1');
   const [llmModel, setLlmModel] = useState('gpt-4o-mini');
   const [embeddingModel, setEmbeddingModel] = useState('text-embedding-3-small');
+  const [tripleSimilarityThreshold, setTripleSimilarityThreshold] = useState(0.7);
   const [apiStatus, setApiStatus] = useState<ApiConfigStatus | null>(null);
   const [apiConfig, setApiConfig] = useState<ApiConfigResponse | null>(null);
   const [isApiSaving, setIsApiSaving] = useState(false);
@@ -80,6 +83,7 @@ export const SettingsPage = () => {
         setLlmApiBase(config.llm_api_base || 'https://api.openai.com/v1');
         setLlmModel(config.llm_model || 'gpt-4o-mini');
         setEmbeddingModel(config.embedding_model || 'text-embedding-3-small');
+        setTripleSimilarityThreshold(config.triple_similarity_threshold || 0.7);
       })
       .catch(console.error);
   }, []);
@@ -122,6 +126,7 @@ export const SettingsPage = () => {
       payload.llm_api_base = llmApiBase;
       payload.llm_model = llmModel;
       payload.embedding_model = embeddingModel;
+      payload.triple_similarity_threshold = tripleSimilarityThreshold;
 
       await apiRequest('/api-config', {
         method: 'PUT',
@@ -419,6 +424,35 @@ export const SettingsPage = () => {
                         placeholder="text-embedding-3-small"
                       />
                       <p className="text-xs text-on-surface-variant">用于病例向量检索，使用与上方相同的 API Key</p>
+                    </div>
+
+                    {/* Graph Reasoning Settings */}
+                    <div className="pt-4 border-t border-outline-variant/10">
+                      <h4 className="font-medium text-on-surface mb-3 flex items-center gap-2">
+                        <Network size={16} className="text-secondary" />
+                        图谱推理设置
+                      </h4>
+                      <div className="space-y-2">
+                        <label className="block text-sm font-medium text-on-surface-variant">
+                          三元组相似度阈值: <span className="font-bold text-primary">{tripleSimilarityThreshold.toFixed(2)}</span>
+                        </label>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="0.9"
+                          step="0.05"
+                          value={tripleSimilarityThreshold}
+                          onChange={(e) => setTripleSimilarityThreshold(parseFloat(e.target.value))}
+                          className="w-full h-2 bg-surface-container-high rounded-lg appearance-none cursor-pointer accent-primary"
+                        />
+                        <div className="flex justify-between text-xs text-on-surface-variant">
+                          <span>0.50 (宽松)</span>
+                          <span>0.90 (严格)</span>
+                        </div>
+                        <p className="text-xs text-on-surface-variant">
+                          图谱推理模式下，只使用相似度 ≥ 阈值的三元组作为知识来源。较高的阈值返回更精准但更少的结果。
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>
