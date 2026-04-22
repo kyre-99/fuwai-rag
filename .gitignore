@@ -52,6 +52,7 @@ frontend/node_modules/
 frontend/dist/
 frontend/build/
 frontend/coverage/
+frontend/.env
 
 # Test
 .pytest_cache/
@@ -61,13 +62,20 @@ htmlcov/
 # Alembic
 backend/alembic/versions/__pycache__/
 
-# Static files (uploaded images)
-backend/static/
+# Static files (uploaded images - keep directory structure)
+backend/static/images/*
+!backend/static/images/.gitkeep
 
-# Uploaded data
-data/uploads/
+# Uploaded data (keep directory structure)
+data/uploads/*
+!data/uploads/.gitkeep
 
-# Temporary files
-*.md
+# Temporary/Generated files
+mineru.md
+
+# Keep important markdown files
 !README.md
 !CLAUDE.md
+
+# Package lock files (optional - can be regenerated)
+# frontend/package-lock.json
